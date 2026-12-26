@@ -792,15 +792,11 @@ function Element:Destroy()
 		Library.Options[self.Flag] = nil
 		Library.Flags[self.Flag] = nil
 	end
-	if self.Parent then
-		return
+			if self.Parent then
+			return
+		end
+		self.Section.Alive = self.Section.Alive - 1
 	end
-	local sec = self.Section
-	sec.Alive = sec.Alive - 1
-	if sec.Alive <= 0 then
-		sec.EmptyHint.Visible = true
-	end
-end
 
 local function makeEl(sec, opts, kind, height, noIndex)
 	local el = setmetatable({
@@ -810,7 +806,6 @@ local function makeEl(sec, opts, kind, height, noIndex)
 	}, Element)
 	sec.Count = sec.Count + 1
 	sec.Alive = sec.Alive + 1
-	sec.EmptyHint.Visible = false
 	el.Frame = new("Frame", { Name = kind .. "_" .. el.Title, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, height), AutomaticSize = height == 0 and Enum.AutomaticSize.Y or Enum.AutomaticSize.None, LayoutOrder = sec.Count, Parent = sec.Body })
 	if opts.Flag then
 		Library.Options[opts.Flag] = el
@@ -1227,14 +1222,50 @@ end
 local function marquee(clip, label, scaleOf, fadeKey)
 	local state = { Active = true }
 	local t0 = os.clock()
-	local fadeL, fadeR
-	if fadeKey then
-		local function fade(left)
-			local f = new("Frame", { Size = UDim2.new(0, 18, 1, 0), Position = left and UDim2.new() or UDim2.new(1, -18, 0, 0), BackgroundTransparency = 1, ZIndex = 3, Bind = { BackgroundColor3 = fadeKey }, Parent = clip })
-			new("UIGradient", { Transparency = left and NumberSequence.new(0, 1) or NumberSequence.new(1, 0), Parent = f })
-			return f
+	local grad = fadeKey and new("UIGradient", { Transparency = NumberSequence.new(0), Parent = label }) or nil
+	local function clearFade()
+		if grad and grad.Transparency ~= nil and grad:GetAttribute("Faded") then
+			grad.Transparency = NumberSequence.new(0)
+			grad:SetAttribute("Faded", false)
 		end
-		fadeL, fadeR = fade(true), fade(false)
+	end
+	local function applyFade(off, dist)
+		if not grad then
+			return
+		end
+		local L = math.max(label.AbsoluteSize.X, 1)
+		local C = clip.AbsoluteSize.X
+		local FW = 12
+		local sL = math.clamp(off / FW, 0, 1)
+		local sR = math.clamp((dist - off) / FW, 0, 1)
+		local function trans(x)
+			local t = 0
+			if sL > 0 and x < off + FW then
+				t = math.max(t, sL * (1 - math.clamp((x - off) / FW, 0, 1)))
+			end
+			if sR > 0 and x > off + C - FW then
+				t = math.max(t, sR * math.clamp((x - (off + C - FW)) / FW, 0, 1))
+			end
+			return t
+		end
+		local xs = { 0, off, off + FW, off + C - FW, off + C, L }
+		table.sort(xs)
+		local pts = {}
+		for _, x in ipairs(xs) do
+			local f = math.clamp(x / L, 0, 1)
+			if #pts == 0 or f > pts[#pts][1] + 0.0001 then
+				pts[#pts + 1] = { f, math.clamp(trans(x), 0, 1) }
+			end
+		end
+		if #pts == 1 then
+			pts[2] = { 1, pts[1][2] }
+		end
+		local keys = {}
+		for i, p in ipairs(pts) do
+			keys[i] = NumberSequenceKeypoint.new(p[1], p[2])
+		end
+		grad.Transparency = NumberSequence.new(keys)
+		grad:SetAttribute("Faded", true)
 	end
 	local conn
 	conn = RunService.Heartbeat:Connect(function()
@@ -1247,10 +1278,7 @@ local function marquee(clip, label, scaleOf, fadeKey)
 			if label.Position.X.Offset ~= 0 then
 				label.Position = UDim2.fromOffset(0, 0)
 			end
-			if fadeL then
-				fadeL.BackgroundTransparency = 1
-				fadeR.BackgroundTransparency = 1
-			end
+			clearFade()
 			t0 = os.clock()
 			return
 		end
@@ -1272,10 +1300,7 @@ local function marquee(clip, label, scaleOf, fadeKey)
 		end
 		local off = dist * a
 		label.Position = UDim2.fromOffset(-off, 0)
-		if fadeL then
-			fadeL.BackgroundTransparency = 1 - math.clamp(off / 12, 0, 1)
-			fadeR.BackgroundTransparency = 1 - math.clamp((dist - off) / 12, 0, 1)
-		end
+		applyFade(off, dist)
 	end)
 	return state
 end
@@ -1332,10 +1357,6 @@ function Elements.Slider(sec, opts)
 	corner(fill, 3)
 	local knob = new("Frame", { AnchorPoint = Vector2.new(0, 0.5), Size = UDim2.fromOffset(KW, 12), Bind = { BackgroundColor3 = "Knob" }, Parent = hit })
 	corner(knob, RAD.Knob)
-	local knobEdge = insetStroke(knob, RAD.Knob)
-	onTheme(function()
-		knobEdge.Color = Theme.Knob:Lerp(WHITE, 0.07)
-	end)
 	local function snap(v)
 		v = math.clamp(v, min, max)
 		if inc > 0 then
@@ -1949,7 +1970,7 @@ function Section:AddRow(n, opts)
 		vlist(cell, self.Gap or 6)
 		groups[i] = setmetatable({
 			Window = self.Window, Sub = self.Sub, Tab = self.Tab, Title = self.Title, Count = 0, Alive = 0,
-			Body = cell, EmptyHint = { Visible = false }, Parent = self, Cell = true,
+			Body = cell, Parent = self, Cell = true,
 		}, Section)
 	end
 	return table.unpack(groups)
@@ -2018,6 +2039,10 @@ function SubTab:_paint(anim)
 		return
 	end
 	local on = self.Tab.ActiveSub == self
+	if self.ChipStroke then
+		self.ChipStroke.Color = Theme.Accent
+		apply(self.ChipStroke, { Transparency = on and 0 or 1 }, anim)
+	end
 	apply(self.Chip, { BackgroundColor3 = Theme.Item, BackgroundTransparency = on and 0 or 1 }, anim)
 	apply(self.ChipText, { TextColor3 = on and Theme.Text or Theme.Muted }, anim)
 	if self.ChipIcon then
@@ -2025,18 +2050,8 @@ function SubTab:_paint(anim)
 	end
 end
 
-function SubTab:_empty()
-	self.Empty.Visible = #self.Sections == 0 and self.Tab.ActiveSub == self
-end
-
-function SubTab:SetEmptyText(title, desc)
-	self.EmptyTitle.Text = title or self.EmptyTitle.Text
-	self.EmptyDesc.Text = desc or self.EmptyDesc.Text
-end
-
 function SubTab:_destroy()
 	self.Holder:Destroy()
-	self.Empty:Destroy()
 	if self.Chip then
 		self.Chip:Destroy()
 	end
@@ -2066,28 +2081,13 @@ function SubTab:AddSection(opts)
 		ic.Position = UDim2.new(0, 12, 0.5, 0)
 		tx = 34
 	end
-	sec.TitleLabel = new("TextLabel", { Position = UDim2.fromOffset(tx, 0), Size = UDim2.new(1, -tx - 34, 1, 0), Text = sec.Title, FontFace = F.Semi, TextTruncate = Enum.TextTruncate.AtEnd, Parent = header })
-	local collapsible = opts.Collapsible ~= false
-	sec.Chev = icon(header, "chevron-down", 14, "Muted")
-	sec.Chev.AnchorPoint = Vector2.new(0.5, 0.5)
-	sec.Chev.Position = UDim2.new(1, -17, 0.5, 0)
-	sec.Chev.Visible = collapsible
+	sec.TitleLabel = new("TextLabel", { Position = UDim2.fromOffset(tx, 0), Size = UDim2.new(1, -tx - 12, 1, 0), Text = sec.Title, FontFace = F.Semi, TextTruncate = Enum.TextTruncate.AtEnd, Parent = header })
 	sec.Clip = new("Frame", { Name = "Clip", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, ClipsDescendants = true, LayoutOrder = 1, Parent = card })
 	sec.Body = new("Frame", { Name = "Body", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Parent = sec.Clip })
 	pad(sec.Body, GAP, GAP, GAP, GAP)
 	vlist(sec.Body, BODY_GAP)
-	sec.EmptyHint = new("TextLabel", { Name = "EmptyHint", Size = UDim2.new(1, 0, 0, 26), Text = "Nothing here yet", TextSize = SMALL, TextXAlignment = Enum.TextXAlignment.Center, LayoutOrder = 0, Bind = { TextColor3 = "Muted" }, Parent = sec.Body })
 	sec.Card = card
-	if collapsible then
-		header.MouseButton1Click:Connect(function()
-			sec:SetCollapsed(not sec.Collapsed)
-		end)
-	end
 	table.insert(self.Sections, sec)
-	self:_empty()
-	if opts.Collapsed then
-		sec:SetCollapsed(true, true)
-	end
 	return sec
 end
 
@@ -2096,58 +2096,9 @@ function Section:SetTitle(t)
 	self.TitleLabel.Text = t
 end
 
-function Section:SetCollapsed(b, instant)
-	b = b and true or false
-	if self.Collapsed == b or (self.Collapsed == nil and not b) then
-		self.Collapsed = b
-		return
-	end
-	self.Collapsed = b
-	self.AnimId = (self.AnimId or 0) + 1
-	local id = self.AnimId
-	local clip = self.Clip
-	if instant then
-		self.Chev.Rotation = b and -90 or 0
-		clip.Visible = not b
-		return
-	end
-	tween(self.Chev, 0.13, { Rotation = b and -90 or 0 })
-	local k = math.max(self.Window.Scale.Scale, 0.01)
-	if b then
-		local full = self.Body.AbsoluteSize.Y / k
-		clip.AutomaticSize = Enum.AutomaticSize.None
-		clip.Size = UDim2.new(1, 0, 0, full)
-		local tw = tween(clip, 0.13, { Size = UDim2.new(1, 0, 0, 0) })
-		tw.Completed:Connect(function()
-			if self.AnimId == id and self.Collapsed then
-				clip.Visible = false
-			end
-		end)
-	else
-		clip.AutomaticSize = Enum.AutomaticSize.None
-		clip.Size = UDim2.new(1, 0, 0, 0)
-		clip.Visible = true
-		task.spawn(function()
-			RunService.Heartbeat:Wait()
-			if self.AnimId ~= id then
-				return
-			end
-			local full = self.Body.AbsoluteSize.Y / k
-			local tw = tween(clip, 0.14, { Size = UDim2.new(1, 0, 0, full) })
-			tw.Completed:Connect(function()
-				if self.AnimId == id and not self.Collapsed then
-					clip.AutomaticSize = Enum.AutomaticSize.Y
-					clip.Size = UDim2.new(1, 0, 0, 0)
-				end
-			end)
-		end)
-	end
-end
-
 function Section:Destroy()
 	self.Card:Destroy()
 	table.remove(self.Sub.Sections, table.find(self.Sub.Sections, self))
-	self.Sub:_empty()
 end
 
 function Tab:_layout()
@@ -2178,11 +2129,12 @@ function Tab:_newSub(title, iconName, explicit)
 	sub.ColR = new("Frame", { Name = "Right", Size = UDim2.new(0.5, -COL_GAP / 2, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 2, Parent = sub.Cols })
 	vlist(sub.ColL, COL_GAP)
 	vlist(sub.ColR, COL_GAP)
-	sub.Empty, sub.EmptyTitle, sub.EmptyDesc = emptyState(self.Page, "inbox", "Nothing here yet", "This section has no content.")
-	sub.Empty.Visible = false
 	if explicit then
 		local chip = new("TextButton", { Name = "Chip_" .. title, Size = UDim2.fromOffset(0, SUB_H), AutomaticSize = Enum.AutomaticSize.X, BackgroundTransparency = 1, BackgroundColor3 = Theme.Item, LayoutOrder = #self.Subs + 1, Parent = self.Bar })
 		corner(chip, RAD.Chip)
+		sub.ChipEdge = new("Frame", { Name = "Outline", Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2), BackgroundTransparency = 1, ZIndex = 2, Parent = chip })
+		corner(sub.ChipEdge, math.max(RAD.Chip - 1, 0))
+		sub.ChipStroke = new("UIStroke", { Color = Theme.Accent, Thickness = 1.5, Transparency = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = sub.ChipEdge })
 		pad(chip, 11, 0, 12, 0)
 		hlist(chip, 7)
 		sub.Chip = chip
@@ -2207,7 +2159,6 @@ function Tab:_newSub(title, iconName, explicit)
 		end)
 	end
 	table.insert(self.Subs, sub)
-	self.Empty.Visible = false
 	self:_layout()
 	if not self.ActiveSub then
 		self:SelectSub(sub)
@@ -2248,17 +2199,15 @@ function Tab:SelectSub(sub)
 	for _, s in ipairs(self.Subs) do
 		s.Holder.Visible = s == sub
 		s:_paint(true)
-		s:_empty()
 	end
-end
-
-function Tab:SetEmptyText(title, desc)
-	self.EmptyTitle.Text = title or self.EmptyTitle.Text
-	self.EmptyDesc.Text = desc or self.EmptyDesc.Text
 end
 
 function Tab:_paint(anim)
 	local on = self.Window.Active == self
+	if self.Stroke then
+		self.Stroke.Color = Theme.Accent
+		apply(self.Stroke, { Transparency = on and 0 or 1 }, anim)
+	end
 	apply(self.Item, { BackgroundColor3 = Theme.Item, BackgroundTransparency = on and 0 or 1 }, anim)
 	apply(self.Label, { TextColor3 = on and Theme.Text or Theme.SubText }, anim)
 	apply(self.IconImg, { ImageColor3 = Theme.Accent, ImageTransparency = on and 0 or 0.2 }, anim)
@@ -2702,6 +2651,9 @@ function Window:AddTab(opts)
 	local tab = setmetatable({ Window = self, Title = opts.Title or opts.Name or "Tab", Icon = opts.Icon, TopIcon = opts.TopIcon, Description = opts.Description or opts.Subtitle or "", Subs = {} }, Tab)
 	local item = new("TextButton", { Name = "Tab_" .. tab.Title, Size = UDim2.new(1, 0, 0, TAB_H), BackgroundTransparency = 1, BackgroundColor3 = Theme.Item, LayoutOrder = #self.Rows + 1, Parent = self.TabList })
 	corner(item, RAD.Item)
+	local edge = new("Frame", { Name = "Outline", Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2), BackgroundTransparency = 1, ZIndex = 2, Parent = item })
+	corner(edge, math.max(RAD.Item - 1, 0))
+	tab.Stroke = new("UIStroke", { Color = Theme.Accent, Thickness = 1.5, Transparency = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = edge })
 	tab.Item = item
 	item.Visible = opts.Hidden ~= true
 	tab.Indicator = new("Frame", { Name = "Indicator", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(2, 14), Visible = false, Bind = { BackgroundColor3 = "Accent" }, Parent = item })
@@ -2712,7 +2664,6 @@ function Window:AddTab(opts)
 	tab.Page = new("CanvasGroup", { Name = "Page_" .. tab.Title, Size = UDim2.fromScale(1, 1), Visible = false, GroupTransparency = 1, Parent = self.Pages })
 	tab.Bar = new("ScrollingFrame", { Name = "SubTabs", Position = UDim2.fromOffset(PAD_L, 0), Size = UDim2.new(1, -(PAD_L + PAD_R), 0, SUB_H), CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.X, ScrollBarThickness = 0, ScrollingDirection = Enum.ScrollingDirection.X, Visible = false, Parent = tab.Page })
 	hlist(tab.Bar, CHIP_GAP)
-	tab.Empty, tab.EmptyTitle, tab.EmptyDesc = emptyState(tab.Page, "inbox", "Nothing here yet", "This tab has no content.")
 	table.insert(self.Tabs, tab)
 	table.insert(self.Rows, { Kind = "tab", Tab = tab })
 	table.insert(self.Index, { Title = tab.Title, Kind = "Tab", Path = "Navigation", Tab = tab, Frame = item, Tags = string.lower(tab.Title) })
@@ -2782,9 +2733,6 @@ function Window:SelectTab(tab, instant)
 		pg.GroupTransparency = 1
 		pg.Position = UDim2.fromOffset(0, 10)
 		tween(pg, 0.16, { GroupTransparency = 0, Position = UDim2.new() })
-	end
-	for _, s in ipairs(tab.Subs) do
-		s:_empty()
 	end
 	self:_paintQuick()
 	self.TopTitle.Text = tab.Title
