@@ -2040,7 +2040,7 @@ function SubTab:_paint(anim)
 	end
 	local on = self.Tab.ActiveSub == self
 	if self.ChipStroke then
-		self.ChipStroke.Color = Theme.Accent
+		self.ChipStroke.Color = Theme.Stroke
 		apply(self.ChipStroke, { Transparency = on and 0 or 1 }, anim)
 	end
 	apply(self.Chip, { BackgroundColor3 = Theme.Item, BackgroundTransparency = on and 0 or 1 }, anim)
@@ -2132,9 +2132,7 @@ function Tab:_newSub(title, iconName, explicit)
 	if explicit then
 		local chip = new("TextButton", { Name = "Chip_" .. title, Size = UDim2.fromOffset(0, SUB_H), AutomaticSize = Enum.AutomaticSize.X, BackgroundTransparency = 1, BackgroundColor3 = Theme.Item, LayoutOrder = #self.Subs + 1, Parent = self.Bar })
 		corner(chip, RAD.Chip)
-		sub.ChipEdge = new("Frame", { Name = "Outline", Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2), BackgroundTransparency = 1, ZIndex = 2, Parent = chip })
-		corner(sub.ChipEdge, math.max(RAD.Chip - 1, 0))
-		sub.ChipStroke = new("UIStroke", { Color = Theme.Accent, Thickness = 1.5, Transparency = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = sub.ChipEdge })
+		sub.ChipStroke = new("UIStroke", { Color = Theme.Stroke, Thickness = 1, Transparency = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = chip })
 		pad(chip, 11, 0, 12, 0)
 		hlist(chip, 7)
 		sub.Chip = chip
@@ -2205,7 +2203,7 @@ end
 function Tab:_paint(anim)
 	local on = self.Window.Active == self
 	if self.Stroke then
-		self.Stroke.Color = Theme.Accent
+		self.Stroke.Color = Theme.Stroke
 		apply(self.Stroke, { Transparency = on and 0 or 1 }, anim)
 	end
 	apply(self.Item, { BackgroundColor3 = Theme.Item, BackgroundTransparency = on and 0 or 1 }, anim)
@@ -2653,7 +2651,7 @@ function Window:AddTab(opts)
 	corner(item, RAD.Item)
 	local edge = new("Frame", { Name = "Outline", Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2), BackgroundTransparency = 1, ZIndex = 2, Parent = item })
 	corner(edge, math.max(RAD.Item - 1, 0))
-	tab.Stroke = new("UIStroke", { Color = Theme.Accent, Thickness = 1.5, Transparency = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = edge })
+	tab.Stroke = new("UIStroke", { Color = Theme.Stroke, Thickness = 1, Transparency = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = edge })
 	tab.Item = item
 	item.Visible = opts.Hidden ~= true
 	tab.Indicator = new("Frame", { Name = "Indicator", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(2, 14), Visible = false, Bind = { BackgroundColor3 = "Accent" }, Parent = item })
