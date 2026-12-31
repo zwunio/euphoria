@@ -1,0 +1,2343 @@
+if not game:IsLoaded() then
+	game.Loaded:Wait()
+end
+
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/zwunio/euphoria/main/lib.lua"))()
+
+local LOGO_ID = nil
+
+local Window = Library:CreateWindow({
+	TitleAccent = "Euph",
+	Title = "oria",
+	Subtitle = "Rivals",
+	Logo = LOGO_ID,
+	Theme = "Euphoria",
+	ToggleKey = Enum.KeyCode.RightShift,
+	Folder = "Euphoria",
+})
+
+local Combat = Window:AddTab({ Title = "Combat", Icon = "swords", Description = "Combat assistance and mods" })
+
+local AimbotSub = Combat:AddSubTab({ Title = "Aimbot", Icon = "crosshair" })
+local TriggerbotSub = Combat:AddSubTab({ Title = "Triggerbot", Icon = "mouse-pointer-click" })
+local SilentAimSub = Combat:AddSubTab({ Title = "Silent Aim", Icon = "square-dashed-mouse-pointer" })
+local RagebotSub = Combat:AddSubTab({ Title = "Ragebot", Icon = "flame" })
+local ModsSub = Combat:AddSubTab({ Title = "Mods", Icon = "gauge" })
+
+local RagebotSection = RagebotSub:AddSection({ Title = "Ragebot", Side = "Left" })
+local WeaponStrategySection = RagebotSub:AddSection({ Title = "Weapon Strategy", Side = "Left" })
+local EvasionSection = RagebotSub:AddSection({ Title = "Evasion", Side = "Right" })
+
+local FireSection = ModsSub:AddSection({ Title = "Fire", Side = "Left" })
+local MeleeSection = ModsSub:AddSection({ Title = "Melee", Side = "Left" })
+local GrenadeSection = ModsSub:AddSection({ Title = "Grenades", Side = "Left" })
+local CooldownSection = ModsSub:AddSection({ Title = "Cooldowns", Side = "Right" })
+
+local defaults = {}
+
+local function add_toggle(section, title, flag, default)
+	defaults[flag] = default
+	pcall(function()
+		section:AddToggle({ Title = title, Flag = flag, Default = default })
+	end)
+end
+
+local function add_slider(section, title, flag, default, min, max, suffix)
+	defaults[flag] = default
+	pcall(function()
+		section:AddSlider({
+			Title = title,
+			Flag = flag,
+			Default = default,
+			Min = min,
+			Max = max,
+			Rounding = 0,
+			Step = 1,
+			Suffix = suffix,
+		})
+	end)
+end
+
+local function add_dropdown(section, title, flag, default, values)
+	defaults[flag] = default
+	pcall(function()
+		section:AddDropdown({
+			Title = title,
+			Flag = flag,
+			Default = default,
+			Values = values,
+			Multi = false,
+		})
+	end)
+end
+
+local function paired(section, toggleTitle, sliderTitle, flag, default, min, max, suffix)
+	add_toggle(section, toggleTitle, flag .. "_on", false)
+	add_slider(section, sliderTitle, flag, default, min, max, suffix)
+end
+
+add_toggle(RagebotSection, "Enabled", "rb_enabled", false)
+add_toggle(RagebotSection, "Auto Heal", "rb_healthsave", false)
+add_toggle(RagebotSection, "Camp With Lead", "rb_camplead", false)
+add_slider(RagebotSection, "Shoot Frames", "rb_shootframes", 1, 1, 10, "")
+
+add_dropdown(WeaponStrategySection, "Weapon Slot", "rb_slot", "Primary", { "Primary", "Secondary", "Melee" })
+add_dropdown(WeaponStrategySection, "On Empty", "rb_onempty", "Reload", { "Reload", "Swap" })
+
+add_toggle(EvasionSection, "Hide Between Shots", "rb_hidebetween", true)
+add_toggle(EvasionSection, "Auto Void Cycle", "rb_voidcycle", false)
+add_toggle(EvasionSection, "Bait", "rb_bait", false)
+add_dropdown(EvasionSection, "Bait Type", "rb_baittype", "Smart", { "Classic", "Smart" })
+add_toggle(EvasionSection, "Retaliate", "rb_retaliate", false)
+add_slider(EvasionSection, "Resurface Stability", "rb_stability", 150, 0, 500, "ms")
+
+add_toggle(FireSection, "No Spread", "md_nospread", false)
+paired(FireSection, "Reduce Recoil", "Recoil Reduction", "md_recoil", 75, 0, 100, "%")
+add_toggle(FireSection, "Auto Fire", "md_auto", false)
+
+add_toggle(MeleeSection, "Always Backstab", "md_backstab", false)
+paired(MeleeSection, "Extend Melee Range", "Range", "md_reach", 10, 5, 20, " studs")
+
+add_toggle(GrenadeSection, "Fuse Override", "md_fuse_on", false)
+add_dropdown(GrenadeSection, "Explode on", "md_fuse_mode", "Throw", { "Impact", "Throw" })
+add_toggle(GrenadeSection, "No Fuse", "md_nofuse", false)
+
+paired(CooldownSection, "Fire Cooldown", "Percentage", "md_fire", 25, 0, 100, "%")
+paired(CooldownSection, "Aim Cooldown", "Percentage", "md_aimspeed", 50, 1, 500, "%")
+paired(CooldownSection, "Equip Cooldown", "Percentage", "md_equipcd", 25, 0, 100, "%")
+paired(CooldownSection, "Melee Cooldown", "Percentage", "md_meleecd", 25, 0, 100, "%")
+paired(CooldownSection, "Abillity Cooldown", "Percentage", "md_dashcd", 25, 0, 100, "%")
+
+Window:BuildSettingsTab({ Title = "Settings", Icon = "settings" })
+
+Library:Notify({ Title = "Euphoria", Content = "Loaded", Type = "Success" })
+
+local function read(flag)
+	local value = Library.Flags and Library.Flags[flag]
+	if value == nil then return defaults[flag] end
+	return value
+end
+
+local function on(flag)
+	return read(flag) == true
+end
+
+local function num(flag)
+	local value = tonumber(read(flag))
+	if value == nil then return defaults[flag] end
+	return value
+end
+
+local function choice(flag, fallback)
+	local value = read(flag)
+	if type(value) == "table" then
+		value = value[1] or next(value)
+	end
+	if type(value) == "string" then return value end
+	return fallback
+end
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local player = Players.LocalPlayer
+while player == nil do
+	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	player = Players.LocalPlayer
+end
+
+local function load_module(parent, name)
+	if not parent then return nil end
+	local child = parent:FindFirstChild(name) or parent:WaitForChild(name, 10)
+	if not child then return nil end
+	local ok, result = pcall(require, child)
+	if ok then return result end
+	return nil
+end
+
+local playerScripts = player:WaitForChild("PlayerScripts", 20)
+local controllers = playerScripts and playerScripts:WaitForChild("Controllers", 20)
+local clientModules = playerScripts and playerScripts:WaitForChild("Modules", 20)
+local itemTypes = clientModules and clientModules:WaitForChild("ItemTypes", 20)
+local sharedModules = ReplicatedStorage:WaitForChild("Modules", 20)
+
+if not (itemTypes and sharedModules) then return end
+
+local Melee = load_module(itemTypes, "Melee")
+local Gun = load_module(itemTypes, "Gun")
+local Throwable = load_module(itemTypes, "Throwable")
+local ItemLibrary = load_module(sharedModules, "ItemLibrary")
+local Utility = load_module(sharedModules, "Utility")
+local EnumLibrary = load_module(sharedModules, "EnumLibrary")
+local FighterController = controllers and load_module(controllers, "FighterController")
+
+if not (Melee and Gun and ItemLibrary and Utility and EnumLibrary) then return end
+
+pcall(function()
+	if type(EnumLibrary.WaitForEnumBuilder) == "function" then
+		EnumLibrary:WaitForEnumBuilder()
+	end
+end)
+
+local items = ItemLibrary.Items
+if type(items) ~= "table" then return end
+
+local UseItem = ReplicatedStorage:FindFirstChild("UseItem", true)
+
+local K0, K1, K2, K3 = utf8.char(0), utf8.char(1), utf8.char(2), utf8.char(3)
+local EPSILON = Vector3.one * 0.01
+local FLAT_FALLBACK = Vector3.new(0, 0, -1)
+local SEGMENT_STEP = 0.05
+local SEGMENT_TOLERANCE = 3
+
+local ENUM_AIM, ENUM_SHOOT
+pcall(function()
+	ENUM_AIM = EnumLibrary:ToEnum("StartAiming")
+	ENUM_SHOOT = EnumLibrary:ToEnum("StartShooting")
+end)
+
+local state = {
+	recoil = 1,
+	aimSpeed = 1,
+	fire = 1,
+	equipCd = 1,
+	meleeCd = 1,
+	dashCd = 1,
+	nospread = false,
+	automatic = false,
+	backstab = false,
+	reach = 0,
+	fuse = false,
+	fuseMode = "Throw",
+	noFuse = false,
+}
+
+local function compute_state()
+	state.recoil = on("md_recoil_on") and (1 - num("md_recoil") / 100) or 1
+	state.aimSpeed = on("md_aimspeed_on") and (100 / math.max(num("md_aimspeed"), 1)) or 1
+	state.fire = on("md_fire_on") and (num("md_fire") / 100) or 1
+	state.equipCd = on("md_equipcd_on") and (num("md_equipcd") / 100) or 1
+	state.meleeCd = on("md_meleecd_on") and (num("md_meleecd") / 100) or 1
+	state.dashCd = on("md_dashcd_on") and (num("md_dashcd") / 100) or 1
+	state.nospread = on("md_nospread")
+	state.automatic = on("md_auto")
+	state.backstab = on("md_backstab")
+	state.reach = on("md_reach_on") and num("md_reach") or 0
+	state.fuse = on("md_fuse_on")
+	state.fuseMode = choice("md_fuse_mode", "Throw")
+	state.noFuse = on("md_nofuse")
+end
+
+local function assign(t, k, v)
+	t[k] = v
+end
+
+local originals = setmetatable({}, { __mode = "k" })
+local autoSaved = setmetatable({}, { __mode = "k" })
+
+local function remember(info, key)
+	local saved = originals[info]
+	if not saved then
+		saved = {}
+		originals[info] = saved
+	end
+	if saved[key] == nil then
+		saved[key] = info[key]
+	end
+end
+
+local function restore_info(info, saved)
+	for key, value in pairs(saved) do
+		info[key] = value
+	end
+end
+
+local function restore_auto()
+	for spamming, saved in pairs(autoSaved) do
+		if type(saved.Shoot) == "number" then spamming.StartShooting = saved.Shoot end
+		if type(saved.Reload) == "number" then spamming.StartReloading = saved.Reload end
+		autoSaved[spamming] = nil
+	end
+end
+
+local function restore()
+	restore_auto()
+	for info, saved in pairs(originals) do
+		pcall(restore_info, info, saved)
+		originals[info] = nil
+	end
+end
+
+local function scale(info, key, mult)
+	local value = info[key]
+	if type(value) ~= "number" then return end
+	remember(info, key)
+	pcall(assign, info, key, value * mult)
+end
+
+local function auto_on(spamming)
+	if autoSaved[spamming] == nil then
+		autoSaved[spamming] = { Shoot = spamming.StartShooting, Reload = spamming.StartReloading }
+	end
+	spamming.StartShooting = 0
+	spamming.StartReloading = 0
+end
+
+local function widen(info, pattern, floor)
+	for key, value in pairs(info) do
+		if type(key) == "string" and type(value) == "number" and key:find(pattern, 1, true) then
+			remember(info, key)
+			pcall(assign, info, key, math.max(value, floor))
+		end
+	end
+end
+
+local function force_backstab(info)
+	for key, value in pairs(info) do
+		if type(key) == "string" and key:find("Backstab", 1, true) then
+			local replacement
+			local kind = type(value)
+			if kind == "boolean" then
+				replacement = true
+			elseif kind == "number" then
+				if key:find("Angle", 1, true) then
+					replacement = 360
+				elseif key:find("Dot", 1, true) or key:find("Threshold", 1, true) or key:find("Min", 1, true) then
+					replacement = -1
+				end
+			end
+			if replacement ~= nil then
+				remember(info, key)
+				pcall(assign, info, key, replacement)
+			end
+		end
+	end
+end
+
+local original_finish
+local fuseConstants = {}
+local fuseCollected = false
+local fuseAvailable = false
+local fuseSwapped = false
+
+local function get_proto(fn, index)
+	if type(fn) ~= "function" or type(getproto) ~= "function" then return nil end
+	local ok, result = pcall(getproto, fn, index)
+	if ok and type(result) == "function" then return result end
+	ok, result = pcall(getproto, fn)
+	if ok and type(result) == "table" then return result[index] end
+	return nil
+end
+
+local function collect_fuses()
+	if fuseCollected then return end
+	fuseCollected = true
+	if Throwable == nil then return end
+	if type(debug.getconstants) ~= "function" or type(debug.setconstant) ~= "function" then return end
+
+	local function collect(fn, normal, removed)
+		if type(fn) ~= "function" then return end
+		local ok, constants = pcall(debug.getconstants, fn)
+		if not ok or type(constants) ~= "table" then return end
+		for index, constant in pairs(constants) do
+			if constant == normal then
+				fuseConstants[#fuseConstants + 1] = {
+					fn = fn,
+					index = index,
+					normal = normal,
+					removed = removed,
+				}
+			end
+		end
+	end
+
+	collect(Throwable._StartThrow, "delay", "wait")
+	collect(original_finish, "_cook_detonate_delay", "\0")
+	collect(get_proto(Throwable._CreateTractoryVisual, 1), "_cook_detonate_delay", "\0")
+
+	fuseAvailable = #fuseConstants > 0
+end
+
+local function set_fuse_removed(removed)
+	for i = 1, #fuseConstants do
+		local entry = fuseConstants[i]
+		pcall(debug.setconstant, entry.fn, entry.index, removed and entry.removed or entry.normal)
+	end
+	fuseSwapped = removed
+end
+
+local function sync_fuse()
+	collect_fuses()
+	if not fuseAvailable or state.noFuse == fuseSwapped then return end
+	set_fuse_removed(state.noFuse)
+end
+
+local function local_fighter()
+	return type(FighterController) == "table" and FighterController.LocalFighter or nil
+end
+
+local function live_items()
+	local fighter = local_fighter()
+	if type(fighter) ~= "table" or type(fighter.Items) ~= "table" then return nil end
+	return fighter.Items
+end
+
+local libraryInfos, isLibrary = {}, {}
+for _, info in pairs(items) do
+	if type(info) == "table" and not isLibrary[info] then
+		isLibrary[info] = true
+		libraryInfos[#libraryInfos + 1] = info
+	end
+end
+
+local function patch(info)
+	local s = state
+
+	if s.recoil < 1 then
+		scale(info, "ShootRecoil", s.recoil)
+		scale(info, "Recoil", s.recoil)
+	end
+
+	if s.aimSpeed ~= 1 then
+		scale(info, "AimSpeed", s.aimSpeed)
+	end
+
+	if s.fire < 1 then
+		scale(info, "ShootCooldown", s.fire)
+		scale(info, "ShootBurstCooldown", s.fire)
+		scale(info, "BurstCooldown", s.fire)
+		scale(info, "QuickShotCooldown", s.fire)
+	end
+
+	if s.equipCd < 1 then
+		scale(info, "EquipCooldown", s.equipCd)
+	end
+
+	if s.meleeCd < 1 then
+		scale(info, "AttackCooldown", s.meleeCd)
+		scale(info, "HeavyAttackCooldown", s.meleeCd)
+	end
+
+	if s.dashCd < 1 then
+		scale(info, "DashCooldown", s.dashCd)
+	end
+
+	if s.automatic then
+		local spamming = rawget(info, "InputSpammingEnabled")
+		if type(spamming) == "table" then
+			auto_on(spamming)
+		end
+	end
+
+	if s.reach > 0 then
+		widen(info, "Reach", s.reach)
+	end
+
+	if s.backstab then
+		force_backstab(info)
+	end
+end
+
+local function apply()
+	compute_state()
+	restore()
+
+	for i = 1, #libraryInfos do
+		patch(libraryInfos[i])
+	end
+
+	local live = live_items()
+	if live then
+		for _, item in live do
+			local info = type(item) == "table" and item.Info or nil
+			if type(info) == "table" and not isLibrary[info] then
+				patch(info)
+			end
+		end
+	end
+
+	sync_fuse()
+end
+
+local function object_id(item)
+	local ok, value = pcall(item.Get, item, "ObjectID")
+	if ok and value ~= nil then return value end
+	return item.ObjectId
+end
+
+local function flat_look(root)
+	local look = root.CFrame.LookVector
+	local flat = Vector3.new(look.X, 0, look.Z)
+	if flat.Magnitude < 1e-3 then return FLAT_FALLBACK end
+	return flat.Unit
+end
+
+local animCache = {}
+
+local function resolve_animation(item, kind, heavy)
+	local keys = item.ViewModel:GetAnimationKeys(kind)
+	local count = #keys
+	if count == 0 then return nil end
+
+	local field = heavy and "_heavy_attack_num" or "_attack_num"
+	local n = ((item[field] or 0) % count) + 1
+	item[field] = n
+
+	local name = kind .. n
+	local cached = animCache[name]
+	if cached == nil then
+		cached = EnumLibrary:ToEnum(name)
+		animCache[name] = cached
+	end
+	return cached
+end
+
+local function clear_gates(item)
+	pcall(function()
+		item._shoot_cooldown = 0
+		item._shoot_cooldown_no_ammo = 0
+		item._attack_cooldown = 0
+		item._last_shot = tick() - 1
+	end)
+end
+
+local function send_swing(item, part, stand, heavy)
+	if UseItem == nil then return end
+	local id = object_id(item)
+	if id == nil then return end
+
+	local kind = heavy and "HeavyAttack" or "Attack"
+	local enc1 = Utility:EncodeCFrame(stand)
+	local enc2 = Utility:EncodeCFrame(stand + EPSILON)
+	local enc3 = Utility:EncodeCFrame(CFrame.new(math.random() * 0.1, math.random() * 0.1, math.random() * 0.1))
+
+	local ok, animation = pcall(resolve_animation, item, kind, heavy)
+	if not ok or animation == nil then
+		local method = heavy and item.HeavyAttackEncoded or item.AttackEncoded
+		if type(method) == "function" then
+			pcall(method, item, enc1, enc2, part, enc3)
+		end
+		return
+	end
+
+	local action = heavy and ENUM_AIM or ENUM_SHOOT
+	if action == nil then
+		action = EnumLibrary:ToEnum(heavy and "StartAiming" or "StartShooting")
+	end
+
+	clear_gates(item)
+	pcall(UseItem.FireServer, UseItem, id, action, {
+		[K1] = { [K0] = enc1, [K1] = enc2, [K2] = part, [K3] = enc3 },
+		[K2] = animation,
+	}, nil)
+end
+
+local function nearest_enemy(origin, range)
+	local fighter = local_fighter()
+	if type(fighter) ~= "table" then return nil end
+	local objects = FighterController.Objects
+	if type(objects) ~= "table" then return nil end
+
+	local myTeam = player:GetAttribute("TeamID")
+	local bestRoot, bestPart, bestDistance = nil, nil, range
+
+	for _, enemy in objects do
+		local who = type(enemy) == "table" and enemy.Player or nil
+		if who and who ~= player then
+			local team = who:GetAttribute("TeamID")
+			if myTeam == nil or team == nil or team ~= myTeam then
+				local model = who.Character
+				local root = model and model:FindFirstChild("HumanoidRootPart")
+				if root then
+					local distance = (root.Position - origin).Magnitude
+					if distance <= bestDistance then
+						local humanoid = model:FindFirstChildOfClass("Humanoid")
+						local head = model:FindFirstChild("HitboxHead")
+						if humanoid and humanoid.Health > 0 and head then
+							bestRoot, bestPart, bestDistance = root, head, distance
+						end
+					end
+				end
+			end
+		end
+	end
+
+	if bestRoot == nil then return nil end
+	return { root = bestRoot, part = bestPart, model = bestRoot.Parent }
+end
+
+local function behind_stand(target, distance)
+	local position = target.part.Position
+	return CFrame.lookAt(position - flat_look(target.root) * distance, position)
+end
+
+local swingAt = 0
+
+local function forge_swing(item)
+	local now = tick()
+	if now < swingAt then return end
+
+	local backstab = state.backstab
+	local reach = state.reach
+	local range = reach > 0 and reach or 12
+	if backstab and range < 12 then range = 12 end
+
+	local character = player.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not root then return end
+
+	local target = nearest_enemy(root.Position, range)
+	if target == nil then return end
+
+	swingAt = now + 1 / 60
+
+	if backstab and item.Name == "Knife" then
+		send_swing(item, target.part, behind_stand(target, 3), true)
+	else
+		send_swing(item, target.part, behind_stand(target, 3), false)
+	end
+end
+
+local cachedVisual = nil
+
+local function find_visual()
+	local cached = cachedVisual
+	if type(cached) == "table" then
+		local sphere = rawget(cached, "_impact_sphere")
+		if typeof(sphere) == "Instance" and sphere.Parent ~= nil and rawget(cached, "_segments") ~= nil then
+			return cached
+		end
+	end
+	cachedVisual = nil
+
+	if type(getgc) ~= "function" then return nil end
+	local ok, objects = pcall(getgc, true)
+	if not ok or type(objects) ~= "table" then return nil end
+
+	for _, obj in objects do
+		if type(obj) == "table"
+			and rawget(obj, "_segments") ~= nil
+			and rawget(obj, "_impact_sphere") ~= nil then
+			cachedVisual = obj
+			return obj
+		end
+	end
+
+	return nil
+end
+
+local function impact_time(visual)
+	local segments = rawget(visual, "_segments")
+	local sphere = rawget(visual, "_impact_sphere")
+	if type(segments) ~= "table" or typeof(sphere) ~= "Instance" then return nil end
+
+	local ok, target = pcall(function() return sphere.CFrame end)
+	if not ok or typeof(target) ~= "CFrame" then return nil end
+
+	local matched, bestIndex, bestDistance = nil, nil, math.huge
+
+	for k, segment in pairs(segments) do
+		if type(k) == "number" then
+			local okc, cf = pcall(function() return segment.CFrame end)
+			if okc and typeof(cf) == "CFrame" then
+				if cf:FuzzyEq(target, 0.01) then
+					matched = k
+					break
+				end
+				local distance = (cf.Position - target.Position).Magnitude
+				if distance < bestDistance then
+					bestDistance, bestIndex = distance, k
+				end
+			end
+		end
+	end
+
+	local index = matched
+	if index == nil and bestIndex ~= nil and bestDistance <= SEGMENT_TOLERANCE then
+		index = bestIndex
+	end
+	if index == nil or index < 2 then return nil end
+
+	local total = (index - 2) * SEGMENT_STEP
+	if total < 0 or total > 10 then return nil end
+	return total
+end
+
+local original_melee
+original_melee = hookfunction(Melee.StartShooting, function(self, ...)
+	local results = table.pack(original_melee(self, ...))
+	if results[1] == true and self.ClientFighter and self.ClientFighter.IsLocalPlayer then
+		local kept = state.meleeCd
+		if kept < 1 then
+			local started = self._last_attack
+			if type(started) == "number" and type(self._attack_cooldown) == "number" then
+				self._attack_cooldown = started + (self._attack_cooldown - started) * kept
+			end
+		end
+		if state.backstab or state.reach > 0 then
+			pcall(forge_swing, self)
+		end
+	end
+	return table.unpack(results, 1, results.n)
+end)
+
+local original_gun
+original_gun = hookfunction(Gun.StartShooting, function(self, ...)
+	if state.automatic then
+		local info = self.Info
+		local spamming = type(info) == "table" and rawget(info, "InputSpammingEnabled") or nil
+		if type(spamming) == "table" then
+			auto_on(spamming)
+		end
+	end
+
+	local results = table.pack(original_gun(self, ...))
+	if results[1] and results[2] == "StartShooting" and self.ClientFighter.IsLocalPlayer then
+		if state.nospread then
+			results[4] = true
+			if self.Name == "Revolver" then results[5] = true end
+		end
+		local kept = state.fire
+		if kept < 1 and type(self._shoot_cooldown) == "number" then
+			local now = tick()
+			self._shoot_cooldown = now + (self._shoot_cooldown - now) * kept
+		end
+	end
+	return table.unpack(results, 1, results.n)
+end)
+
+if type(Gun._Recoil) == "function" then
+	local original_recoil
+	original_recoil = hookfunction(Gun._Recoil, function(self, multiplier, ...)
+		local mult = state.recoil
+		if mult <= 0 then return end
+		if type(multiplier) == "number" then
+			return original_recoil(self, multiplier * mult, ...)
+		end
+		return original_recoil(self, multiplier, ...)
+	end)
+end
+
+if Throwable and type(Throwable._FinishThrow) == "function" then
+	original_finish = hookfunction(Throwable._FinishThrow, function(self, ...)
+		local at = nil
+
+		if state.fuse and self.Name == "Grenade" then
+			local fighter = self.ClientFighter
+			if type(fighter) == "table" and fighter.IsLocalPlayer then
+				if state.fuseMode == "Throw" then
+					at = 0
+				else
+					local ok, visual = pcall(find_visual)
+					if ok and visual ~= nil then
+						local ok2, value = pcall(impact_time, visual)
+						if ok2 and type(value) == "number" then
+							at = value
+						end
+					end
+				end
+			end
+		end
+
+		local results = table.pack(original_finish(self, ...))
+		if at ~= nil and type(results[2]) == "number" then
+			results[2] = at
+		end
+		return table.unpack(results, 1, results.n)
+	end)
+end
+
+RunService.Heartbeat:Connect(function()
+	if fuseAvailable or not state.noFuse then return end
+	local live = live_items()
+	if not live then return end
+	for _, item in live do
+		if type(item) == "table" and item._cook_detonate_delay ~= nil then
+			item._cook_detonate_delay = 999999
+		end
+	end
+end)
+
+pcall(function()
+	for index, value in pairs(debug.getupvalues(Gun._LocalTracers)) do
+		if type(value) == "table" and rawget(value, "OOB_DEFAULT_WARN_DELAY") ~= nil then
+			local getSpread = value.GetSpread
+			local proxy = setmetatable({
+				GetSpread = function(a, b, c, noSpread, ...)
+					return getSpread(a, b, c, state.nospread or noSpread, ...)
+				end,
+			}, { __index = value })
+			debug.setupvalue(Gun._LocalTracers, index, proxy)
+			break
+		end
+	end
+end)
+
+local WATCHED = {
+	"md_recoil_on", "md_recoil",
+	"md_nospread", "md_auto",
+	"md_aimspeed_on", "md_aimspeed",
+	"md_fire_on", "md_fire",
+	"md_equipcd_on", "md_equipcd",
+	"md_meleecd_on", "md_meleecd",
+	"md_dashcd_on", "md_dashcd",
+	"md_backstab",
+	"md_reach_on", "md_reach",
+	"md_fuse_on", "md_fuse_mode", "md_nofuse",
+}
+
+local lastValues = {}
+local lastRefs = {}
+local lastCount = -1
+
+local function items_changed(live)
+	local count = 0
+	if live then
+		for _ in live do count += 1 end
+	end
+	if count ~= lastCount then return true end
+	local i = 0
+	if live then
+		for _, item in live do
+			i += 1
+			if lastRefs[i] ~= item then return true end
+		end
+	end
+	return false
+end
+
+local function cache_items(live)
+	local count = 0
+	table.clear(lastRefs)
+	if live then
+		for _, item in live do
+			count += 1
+			lastRefs[count] = item
+		end
+	end
+	lastCount = count
+end
+
+apply()
+cache_items(live_items())
+for i = 1, #WATCHED do
+	lastValues[i] = read(WATCHED[i])
+end
+
+task.spawn(function()
+	while true do
+		task.wait(0.15)
+
+		local live = live_items()
+		local dirty = items_changed(live)
+
+		if not dirty then
+			for i = 1, #WATCHED do
+				if read(WATCHED[i]) ~= lastValues[i] then
+					dirty = true
+					break
+				end
+			end
+		end
+
+		if dirty then
+			cache_items(live)
+			for i = 1, #WATCHED do
+				lastValues[i] = read(WATCHED[i])
+			end
+			apply()
+		end
+	end
+end)
+
+do
+	local CollectionService = game:GetService("CollectionService")
+	local Stats = game:GetService("Stats")
+
+	local CameraController = controllers and load_module(controllers, "CameraController")
+	local SpectateController = controllers and load_module(controllers, "SpectateController")
+	local OutOfBounds = load_module(sharedModules, "OutOfBoundsMachine")
+	local UpdateCameraRotation = ReplicatedStorage:FindFirstChild("UpdateCameraRotation", true)
+
+	local function with_identity(level, fn, ...)
+		if type(setthreadidentity) ~= "function" then return pcall(fn, ...) end
+		local old = type(getthreadidentity) == "function" and getthreadidentity() or nil
+		setthreadidentity(level)
+		local ok, result = pcall(fn, ...)
+		if old then setthreadidentity(old) end
+		return ok, result
+	end
+
+	local rawnewindex = type(getrawmetatable) == "function" and getrawmetatable(game).__newindex or nil
+
+	local function write_cframe(part, cf)
+		return with_identity(8, function()
+			if type(rawnewindex) == "function" then
+				local ok = pcall(rawnewindex, part, "CFrame", cf)
+				if ok then return end
+			end
+			part.CFrame = cf
+		end)
+	end
+
+	local RESTORE_KEY = "euphoria_rage_restore"
+	local RESTORE_PRIORITY = Enum.RenderPriority.Camera.Value - 1
+
+	local EYE, CROUCH_EYE = 1.75, 0.25
+	local SLOT_INDEX = { Primary = 1, Secondary = 2, Melee = 3 }
+	local RELOAD_TAIL = 0.3
+	local EQUIP_RETRY = 0.05
+	local HEAL_PERCENT = 50
+	local HEAL_STALL = 0.4
+	local HEAL_MIN = 0.6
+	local HEAL_CAP = 6
+	local HEAL_RETRY = 1.5
+	local POSE_RESET = 12
+	local MELEE_STAND = 3
+	local KNIFE_STAND = 3
+	local KNIFE_HOLD = 0.35
+	local VIEW_RATE = 0.03
+	local GUN_RANGE = 35
+	local GUN_SANITY = 250
+	local VEL_CAP = 600
+	local LEAD_CAP = 14
+	local BAIT_SCAN = 2
+	local BAIT_INSET = 1
+	local BAIT_HOP = 0.01
+	local THREAT_DISTANCE = 5
+	local HIDE_FAST_MIN = 0.02
+	local HIDE_FAST_MAX = 0.07
+	local HIDE_SLACK_MIN = 0.05
+	local POKE_DRIFT = 6
+	local REACTION = 0.22
+	local TURN_PENALTY = 0.18
+	local COMMIT = 0.12
+	local TELEPORT_LOCK = 0.12
+	local ACCURACY_WAIT = 0.3
+
+	local OFFSETS = {
+		Vector3.new(0, 3, 0),
+		Vector3.new(3, 1, 0),
+		Vector3.new(-3, 1, 0),
+		Vector3.new(0, 1, 3),
+		Vector3.new(0, 1, -3),
+		Vector3.new(3, 3, 3),
+		Vector3.new(-3, 3, -3),
+	}
+
+	local DIRECTIONAL = {
+		{ 3, 3, 0 },
+		{ 3, 1, 0 },
+		{ 4, 4, 0 },
+		{ 3, 3, 2 },
+		{ 3, 3, -2 },
+		{ 2, 5, 0 },
+		{ 5, 2, 0 },
+	}
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.IgnoreWater = true
+
+	local shotAt = setmetatable({}, { __mode = "k" })
+	local motion = setmetatable({}, { __mode = "k" })
+	local activity = setmetatable({}, { __mode = "k" })
+	local baitParts = {}
+
+	local rb = {
+		real = nil,
+		lastServer = nil,
+		pose = nil,
+		poseFor = nil,
+		poseMode = nil,
+		poseAnchor = nil,
+		poseUntil = 0,
+		settleAt = 0,
+		fireAt = 0,
+		inMatch = false,
+		locked = nil,
+		slot = 1,
+		equipAt = 0,
+		reloadAt = 0,
+		wasBusy = false,
+		framesUsed = 0,
+		hiding = false,
+		hideUntil = 0,
+		healing = false,
+		healPhase = "idle",
+		healStart = 0,
+		healDeadline = 0,
+		healRetryAt = 0,
+		healHp = 0,
+		healRoseAt = 0,
+		knifeHoldUntil = 0,
+		commitUntil = 0,
+		accurateSince = 0,
+		voidPose = nil,
+		voidAt = 0,
+		viewAt = 0,
+		viewVector = true,
+		physics = false,
+		fallen = false,
+		baitPart = nil,
+		baitPose = nil,
+		baitAt = 0,
+		baitScanAt = 0,
+		baitTold = false,
+	}
+
+	local net = { ping = 0.08, jitter = 0.02, at = 0 }
+
+	local function ping_sample(now)
+		if now < net.at then return end
+		net.at = now + 0.2
+
+		local value
+		local ok, result = pcall(player.GetNetworkPing, player)
+		if ok and type(result) == "number" and result == result and result > 0 then
+			value = result
+		else
+			local ok2, ms = pcall(function()
+				return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+			end)
+			if ok2 and type(ms) == "number" and ms == ms and ms > 0 then
+				value = ms / 1000
+			end
+		end
+		if value == nil then return end
+
+		value = math.clamp(value, 0.005, 0.6)
+		net.jitter = net.jitter * 0.8 + math.abs(value - net.ping) * 0.2
+		net.ping = net.ping * 0.75 + value * 0.25
+	end
+
+	local function settle_time()
+		return math.clamp(net.ping + net.jitter * 2 + 0.035, 0.05, 0.45)
+	end
+
+	local function lead_time()
+		return math.clamp(net.ping + net.jitter, 0.02, 0.3)
+	end
+
+	local fallenOriginal = workspace.FallenPartsDestroyHeight
+
+	local function set_fallen(active)
+		if rb.fallen == active then return end
+		if pcall(function()
+			workspace.FallenPartsDestroyHeight = active and (0 / 0) or fallenOriginal
+		end) then
+			rb.fallen = active
+		end
+	end
+
+	local function set_physics(active)
+		if rb.physics == active then return end
+		local setter = setfflag or set_fflag
+		if type(setter) ~= "function" then return end
+		if pcall(setter, "DFIntS2PhysicsSenderRate", active and "120" or "15") then
+			rb.physics = active
+		end
+	end
+
+	local function resurface_stability()
+		return math.clamp(num("rb_stability") / 1000, 0, 0.5)
+	end
+
+	local function shoot_frames()
+		return math.max(math.floor(num("rb_shootframes")), 1)
+	end
+
+	local function plausible(cf)
+		if typeof(cf) ~= "CFrame" then return false end
+		local p = cf.Position
+		if p ~= p then return false end
+		return math.abs(p.Y) < 20000 and p.Magnitude < 100000
+	end
+
+	local function rb_root()
+		local fighter = local_fighter()
+		local entity = type(fighter) == "table" and fighter.Entity or nil
+		local root = type(entity) == "table" and entity.RootPart or nil
+		if root and root.Parent then return root end
+		local character = player.Character
+		return character and character:FindFirstChild("HumanoidRootPart") or nil
+	end
+
+	local function put_back(root)
+		if root == nil or rb.real == nil then return end
+		write_cframe(root, rb.real)
+	end
+
+	local function unbind()
+		pcall(function() RunService:UnbindFromRenderStep(RESTORE_KEY) end)
+	end
+
+	local function reset_heal()
+		rb.healPhase = "idle"
+		rb.healDeadline = 0
+		rb.healHp = 0
+	end
+
+	local function rb_reset()
+		unbind()
+		put_back(rb_root())
+		set_physics(false)
+		set_fallen(false)
+		rb.real = nil
+		rb.lastServer = nil
+		rb.pose, rb.poseFor, rb.poseMode, rb.poseAnchor = nil, nil, nil, nil
+		rb.poseUntil = 0
+		rb.locked = nil
+		rb.voidPose, rb.voidAt = nil, 0
+		rb.wasBusy = false
+		rb.framesUsed = 0
+		rb.hiding = false
+		rb.hideUntil = 0
+		rb.healing = false
+		rb.knifeHoldUntil = 0
+		rb.commitUntil = 0
+		rb.accurateSince = 0
+		rb.baitPart, rb.baitPose = nil, nil
+		rb.baitAt, rb.baitScanAt = 0, 0
+		reset_heal()
+		rb.healRetryAt = 0
+	end
+
+	local function apply_pose(root, pose)
+		write_cframe(root, pose)
+		rb.lastServer = pose
+
+		pcall(function()
+			RunService:BindToRenderStep(RESTORE_KEY, RESTORE_PRIORITY, function()
+				local r = rb_root()
+				if r and rb.real then write_cframe(r, rb.real) end
+				unbind()
+			end)
+		end)
+	end
+
+	local function void_pose(now)
+		if rb.voidPose == nil or now >= rb.voidAt then
+			rb.voidPose = CFrame.new(
+				math.random(-100000, 100000),
+				math.random(90000, 110000),
+				math.random(-100000, 100000)
+			) * CFrame.Angles(
+				math.random() * math.pi * 2,
+				math.random() * math.pi * 2,
+				math.random() * math.pi * 2
+			)
+			rb.voidAt = now + 0.03
+		end
+		return rb.voidPose
+	end
+
+	if CameraController and type(CameraController.Update) == "function" then
+		local original_update = CameraController.Update
+		CameraController.Update = function(...)
+			if rb.real ~= nil and on("rb_enabled") then
+				put_back(rb_root())
+			end
+			return original_update(...)
+		end
+	end
+
+	if OutOfBounds and type(OutOfBounds.IsOutOfBounds) == "function" then
+		local original_oob
+		original_oob = hookfunction(OutOfBounds.IsOutOfBounds, function(...)
+			if on("rb_enabled") then return false end
+			return original_oob(...)
+		end)
+	end
+
+	local function stat(item, key)
+		local ok, value = pcall(item.Get, item, key)
+		if ok and type(value) == "number" then return value end
+		return nil
+	end
+
+	local function item_index(item)
+		if type(item) ~= "table" then return nil end
+		local index = stat(item, "ItemIndex")
+		if index ~= nil then return index end
+		local data = item.Data
+		if type(data) == "table" and type(data.ItemIndex) == "number" then return data.ItemIndex end
+		return nil
+	end
+
+	local equipHooked = false
+	local equipOriginal, incrementOriginal
+
+	local function allowed_slot()
+		if not rb.inMatch then return nil end
+		if rb.healing then return 4 end
+		return rb.slot
+	end
+
+	local function method_on(mt, name)
+		local fn = rawget(mt, name)
+		if type(fn) == "function" then return fn end
+		local index = rawget(mt, "__index")
+		if type(index) == "table" then
+			fn = rawget(index, name)
+			if type(fn) == "function" then return fn end
+		end
+		return nil
+	end
+
+	local function install_equip_hook(fighter)
+		if equipHooked or type(hookfunction) ~= "function" then return end
+		if type(fighter) ~= "table" then return end
+
+		local mt = getmetatable(fighter)
+		if type(mt) ~= "table" then return end
+
+		local equip = method_on(mt, "EquipItem")
+		if equip == nil then return end
+
+		equipOriginal = hookfunction(equip, function(self, arg, ...)
+			if on("rb_enabled") and rb.inMatch and self == local_fighter() then
+				local want = allowed_slot()
+				local got = tonumber(arg)
+				if got == nil and type(arg) == "table" then got = item_index(arg) end
+				if want ~= nil and got ~= nil and got ~= want then
+					return equipOriginal(self, want, ...)
+				end
+			end
+			return equipOriginal(self, arg, ...)
+		end)
+
+		local increment = method_on(mt, "EquipIncrement")
+		if increment ~= nil then
+			incrementOriginal = hookfunction(increment, function(self, ...)
+				if on("rb_enabled") and rb.inMatch and self == local_fighter() then
+					local want = allowed_slot()
+					if want ~= nil and equipOriginal ~= nil then
+						return equipOriginal(self, want)
+					end
+				end
+				return incrementOriginal(self, ...)
+			end)
+		end
+
+		equipHooked = true
+	end
+
+	local function item_at(fighter, slot)
+		local list = type(fighter) == "table" and fighter.Items or nil
+		if type(list) ~= "table" then return nil end
+		for _, item in list do
+			if item_index(item) == slot then return item end
+		end
+		return nil
+	end
+
+	local function same_item(a, b)
+		if a == b then return true end
+		if type(a) ~= "table" or type(b) ~= "table" then return false end
+		local ia, ib = item_index(a), item_index(b)
+		if ia ~= nil and ib ~= nil then return ia == ib end
+		return false
+	end
+
+	local function force_equip(fighter, item, slot)
+		if type(fighter.EquipItem) == "function" then
+			if pcall(fighter.EquipItem, fighter, slot) then return end
+			pcall(fighter.EquipItem, fighter, item)
+		end
+		if type(item) == "table" and type(item.Equip) == "function" then
+			pcall(item.Equip, item)
+		end
+	end
+
+	local function is_equipping(item)
+		if type(item) ~= "table" then return false end
+		if rawget(item, "IsEquipped") == false then return true end
+		if type(item.IsEquipping) == "function" then
+			local ok, value = pcall(item.IsEquipping, item)
+			if ok and value == true then return true end
+		end
+		return false
+	end
+
+	local function is_melee(item)
+		local info = type(item) == "table" and item.Info or nil
+		return type(info) == "table" and info.Type == "Melee"
+	end
+
+	local function is_knife(item)
+		return type(item) == "table" and item.Name == "Knife"
+	end
+
+	local function ammo_of(item)
+		if type(item) ~= "table" then return 0, 0 end
+		if is_melee(item) then return 1, 0 end
+
+		local ammo = stat(item, "Ammo")
+		local reserve = stat(item, "AmmoReserve")
+		local data = item.Data
+		if ammo == nil and type(data) == "table" then ammo = data.Ammo end
+		if reserve == nil and type(data) == "table" then reserve = data.AmmoReserve end
+
+		if ammo == nil then return 1, 0 end
+		return ammo, reserve or 0
+	end
+
+	local function item_info(item, key, fallback)
+		local info = type(item) == "table" and item.Info or nil
+		if type(info) == "table" then
+			local v = tonumber(info[key])
+			if v then return v end
+		end
+		local live = type(item) == "table" and items[item.Name] or nil
+		if type(live) == "table" then
+			local v = tonumber(live[key])
+			if v then return v end
+		end
+		return fallback
+	end
+
+	local function shot_cooldown(item)
+		if is_melee(item) then
+			if is_knife(item) then
+				return math.max(item_info(item, "HeavyAttackCooldown", 1.25), 1 / 60)
+			end
+			return math.max(item_info(item, "AttackCooldown", 0), 1 / 60)
+		end
+
+		local cd = item_info(item, "ShootCooldown", nil)
+		if item.Name == "Revolver" then
+			cd = item_info(item, "QuickShotCooldown", cd)
+		end
+		if cd == nil then
+			cd = item_info(item, "BurstCooldown", nil) or item_info(item, "ShootBurstCooldown", 0)
+		end
+		return math.max(cd, 1 / 60)
+	end
+
+	local function true_cooldown(item)
+		local cd = shot_cooldown(item)
+		if is_melee(item) then
+			return cd / math.max(state.meleeCd, 0.05)
+		end
+		return cd / math.max(state.fire, 0.05)
+	end
+
+	local function weapon_ready(item, now)
+		return now >= (shotAt[item] or 0)
+	end
+
+	local function hide_duration(item)
+		local slack = shot_cooldown(item) - settle_time()
+		local lo, hi
+		if slack > HIDE_SLACK_MIN then
+			lo, hi = slack * 0.55, slack
+		else
+			lo, hi = HIDE_FAST_MIN, HIDE_FAST_MAX
+		end
+		if on("rb_voidcycle") then
+			return lo + math.random() * (hi - lo)
+		end
+		return hi - math.random() * (hi - lo) * 0.15
+	end
+
+	local function enter_hide(item, now)
+		rb.hiding = true
+		rb.framesUsed = 0
+		rb.hideUntil = math.max(now + hide_duration(item), (shotAt[item] or 0) - settle_time())
+	end
+
+	local function should_hide(item, now)
+		if now < rb.knifeHoldUntil then return false end
+		if not on("rb_hidebetween") then
+			rb.hiding = false
+			return false
+		end
+		if rb.hiding then
+			if now < rb.hideUntil then return true end
+			rb.hiding = false
+		end
+		return false
+	end
+
+	local function segment_reloading(item)
+		local info = item.Info
+		if type(info) ~= "table" or info.ReloadType ~= "Segmented" then return false end
+		local threads = item._reload_threads
+		if type(threads) ~= "table" then return false end
+		local active = threads[#threads]
+		return active ~= nil and coroutine.status(active) ~= "dead"
+	end
+
+	local function request_reload(item, now)
+		if now < rb.reloadAt then return end
+		rb.reloadAt = now + 0.25
+		with_identity(2, item.Input, item, "StartReloading")
+	end
+
+	local function resolve_slot(fighter)
+		local wanted = SLOT_INDEX[choice("rb_slot", "Primary")] or 1
+		if wanted == 3 then return 3 end
+
+		local preferred = item_at(fighter, wanted)
+		local other = wanted == 1 and 2 or 1
+		local alternate = item_at(fighter, other)
+
+		if preferred == nil then
+			if alternate ~= nil then return other end
+			if item_at(fighter, 3) ~= nil then return 3 end
+			return wanted
+		end
+
+		local pa, pr = ammo_of(preferred)
+		local aa, ar = ammo_of(alternate)
+
+		if pa <= 0 and pr <= 0 then
+			if alternate ~= nil and (aa > 0 or ar > 0) then return other end
+			return wanted
+		end
+
+		if choice("rb_onempty", "Reload") == "Swap" and pa <= 0 then
+			if alternate ~= nil and aa > 0 then return other end
+		end
+
+		return wanted
+	end
+
+	local function weapon_busy(fighter, slot, now)
+		local wanted = item_at(fighter, slot)
+		if wanted == nil then return true end
+
+		local equipped = fighter.EquippedItem
+		if not same_item(equipped, wanted) then
+			if now >= rb.equipAt then
+				rb.equipAt = now + EQUIP_RETRY
+				force_equip(fighter, wanted, slot)
+			end
+			return true
+		end
+
+		if is_equipping(equipped) then return true end
+		if now < (equipped._equip_cooldown or 0) then return true end
+
+		if slot == 3 then return false end
+
+		local cooldown = equipped._reload_cooldown
+		if type(cooldown) == "number" and cooldown - now > RELOAD_TAIL then return true end
+		if segment_reloading(equipped) then return true end
+
+		local ammo, reserve = ammo_of(equipped)
+		if ammo <= 0 then
+			if reserve > 0 then request_reload(equipped, now) end
+			return true
+		end
+
+		return false
+	end
+
+	local function find_medkit(fighter)
+		local list = type(fighter) == "table" and fighter.Items or nil
+		if type(list) ~= "table" then return nil, 4 end
+		for slot, item in list do
+			if type(item) == "table" and item.Name == "Medkit" then
+				return item, item_index(item) or slot
+			end
+		end
+		return nil, 4
+	end
+
+	local function health_save(fighter, humanoid, now)
+		if not on("rb_healthsave") then
+			reset_heal()
+			return false
+		end
+
+		local medkit, slot = find_medkit(fighter)
+		if medkit == nil then
+			reset_heal()
+			return false
+		end
+
+		local hp = humanoid.Health
+		local max = humanoid.MaxHealth
+		if max <= 0 then max = 100 end
+
+		if rb.healPhase ~= "idle" and now >= rb.healDeadline then
+			reset_heal()
+			rb.healRetryAt = now + HEAL_RETRY
+			return false
+		end
+
+		if rb.healPhase == "healing" then
+			if hp > rb.healHp + 0.5 then
+				rb.healHp = hp
+				rb.healRoseAt = now
+			end
+			if hp >= max then
+				reset_heal()
+				rb.healRetryAt = now + HEAL_RETRY
+				return false
+			end
+			local stalled = (now - rb.healRoseAt) > HEAL_STALL and (now - rb.healStart) > HEAL_MIN
+			if stalled then
+				reset_heal()
+				rb.healRetryAt = now + HEAL_RETRY
+				return false
+			end
+			return true
+		end
+
+		if rb.healPhase == "idle" then
+			if hp >= max * (HEAL_PERCENT / 100) then return false end
+			if now < rb.healRetryAt then return false end
+			if now < (medkit._use_cooldown or 0) then return false end
+			if medkit._is_using == true then return true end
+			rb.healPhase = "equip"
+			rb.healDeadline = now + HEAL_CAP
+		end
+
+		if not same_item(fighter.EquippedItem, medkit) then
+			if now >= rb.equipAt then
+				rb.equipAt = now + EQUIP_RETRY
+				force_equip(fighter, medkit, slot)
+			end
+			return true
+		end
+
+		if is_equipping(medkit) then return true end
+		if now < (medkit._equip_cooldown or 0) then return true end
+
+		clear_gates(medkit)
+		with_identity(2, medkit.Input, medkit, "StartShooting")
+
+		rb.healPhase = "healing"
+		rb.healStart = now
+		rb.healHp = hp
+		rb.healRoseAt = now
+		rb.healDeadline = now + HEAL_CAP
+		return true
+	end
+
+	local function is_enemy(who)
+		local mine = player:GetAttribute("TeamID")
+		if mine == nil then return true end
+		local theirs = who:GetAttribute("TeamID")
+		return theirs ~= nil and theirs ~= mine
+	end
+
+	local function health_lead()
+		local objects = FighterController.Objects
+		if type(objects) ~= "table" then return false end
+
+		local myTeam = player:GetAttribute("TeamID")
+		local mine, theirs, any = 0, 0, false
+
+		for _, fighter in objects do
+			local who = type(fighter) == "table" and fighter.Player or nil
+			if who and who.Parent == Players then
+				local model = who.Character
+				local humanoid = model and model:FindFirstChildOfClass("Humanoid")
+				local hp = humanoid and humanoid.Health or 0
+				if hp > 0 then
+					local team = who:GetAttribute("TeamID")
+					if who == player or (myTeam ~= nil and team == myTeam) then
+						mine += hp
+					elseif is_enemy(who) then
+						theirs += hp
+						any = true
+					end
+				end
+			end
+		end
+
+		if not any then return false end
+		return mine > theirs * 1.15
+	end
+
+	local function immune(fighter, root)
+		if root and root:FindFirstChild("Attachment") then return true end
+		local entity = fighter.Entity
+		if type(entity) == "table" then
+			if entity._invincibility_visual then return true end
+			if entity.IsInvincible == true then return true end
+		end
+		local who = fighter.Player
+		if who and who:GetAttribute("Invincible") == true then return true end
+		return false
+	end
+
+	local function shield_state(fighter)
+		local equipped = fighter.EquippedItem
+		if type(equipped) == "table" and equipped.Name == "Riot Shield" then return "Equipped" end
+		local list = fighter.Items
+		if type(list) == "table" then
+			for _, item in list do
+				if type(item) == "table" and item.Name == "Riot Shield" then return "Stowed" end
+			end
+		end
+		return "None"
+	end
+
+	local function deflecting(fighter, now)
+		local item = fighter.EquippedItem
+		if type(item) ~= "table" or item.Name ~= "Katana" then return false end
+
+		if type(item.IsDeflecting) == "function" then
+			local ok, value = pcall(item.IsDeflecting, item)
+			if ok and value == true then return true end
+		end
+
+		local cooldown = item._deflect_cooldown
+		if type(cooldown) == "number" and now < cooldown then return true end
+
+		return item._deflect_hash ~= nil
+	end
+
+	local function has_enemy_player()
+		local objects = FighterController.Objects
+		if type(objects) ~= "table" then return false end
+		for _, fighter in objects do
+			local who = type(fighter) == "table" and fighter.Player or nil
+			if who and who ~= player and who.Parent == Players and is_enemy(who) then
+				local model = who.Character
+				local humanoid = model and model:FindFirstChildOfClass("Humanoid")
+				if humanoid and humanoid.Health > 0 then return true end
+			end
+		end
+		return false
+	end
+
+	local function in_match()
+		if SpectateController then
+			local subject = SpectateController.CurrentDuelSubject
+			if type(subject) == "table" then
+				local status
+				local ok, value = pcall(function() return subject:Get("Status") end)
+				if ok and type(value) == "string" then status = value end
+				if status == nil and type(subject.Data) == "table" then
+					local raw = subject.Data.Status
+					if type(raw) == "string" then status = raw end
+				end
+				if status ~= nil then return status == "RoundStarted" end
+			end
+		end
+		return has_enemy_player()
+	end
+
+	local function alive(fighter)
+		if type(fighter) ~= "table" then return false end
+		if type(fighter.Items) ~= "table" or next(fighter.Items) == nil then return false end
+		local character = player.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		return humanoid ~= nil and humanoid.Health > 0
+	end
+
+	local function build_target(fighter)
+		if type(fighter) ~= "table" then return nil end
+		local who = fighter.Player
+		if not who or who == player or who.Parent ~= Players then return nil end
+		if not is_enemy(who) then return nil end
+
+		local model = who.Character
+		local humanoid = model and model:FindFirstChildOfClass("Humanoid")
+		local root = model and model:FindFirstChild("HumanoidRootPart")
+		local head = model and model:FindFirstChild("HitboxHead")
+		if humanoid == nil or humanoid.Health <= 0 then return nil end
+		if root == nil or head == nil or not head:IsA("BasePart") then return nil end
+
+		return {
+			fighter = fighter,
+			model = model,
+			root = root,
+			part = head,
+			health = humanoid.Health,
+		}
+	end
+
+	local function clear(origin, target)
+		local ignore = {}
+		local character = player.Character
+		if character then ignore[#ignore + 1] = character end
+		local viewModels = workspace:FindFirstChild("ViewModels")
+		if viewModels then ignore[#ignore + 1] = viewModels end
+		params.FilterDescendantsInstances = ignore
+
+		local direction = target.part.Position - origin
+		if direction.Magnitude < 0.01 then return true end
+		local hit = workspace:Raycast(origin, direction, params)
+		if hit == nil then return true end
+		if hit.Instance:IsDescendantOf(target.model) then return true end
+		return (hit.Position - target.part.Position).Magnitude < 1.5
+	end
+
+	local function knife_anchor(target)
+		local body = target.model:FindFirstChild("HitboxBody")
+		if body and body:IsA("BasePart") then return body end
+		return target.part
+	end
+
+	local function solve_directional(target, eye, sign, anchor)
+		local look = flat_look(target.root)
+		local side = look:Cross(Vector3.new(0, 1, 0))
+		if side.Magnitude < 1e-3 then
+			side = Vector3.new(1, 0, 0)
+		else
+			side = side.Unit
+		end
+
+		local fallback
+		for _, o in DIRECTIONAL do
+			local position = anchor + look * (sign * o[1]) + Vector3.new(0, o[2], 0) + side * o[3]
+			local facing = CFrame.lookAt(position, target.part.Position)
+			if clear(position + eye, target) then
+				return facing
+			end
+			fallback = fallback or facing
+		end
+		return fallback
+	end
+
+	local function solve(target, eye, melee, knife, mode, anchor)
+		if melee then
+			local point = knife and knife_anchor(target).Position or target.part.Position
+			local distance = knife and KNIFE_STAND or MELEE_STAND
+			return CFrame.lookAt(point - flat_look(target.root) * distance, point)
+		end
+
+		if mode == "Behind" then
+			return solve_directional(target, eye, -1, anchor)
+		end
+		if mode == "Front" then
+			return solve_directional(target, eye, 1, anchor)
+		end
+
+		local fallback
+		for _, offset in OFFSETS do
+			local position = anchor + offset
+			local facing = CFrame.lookAt(position, target.part.Position)
+			if clear(position + eye, target) then
+				return facing
+			end
+			fallback = fallback or facing
+		end
+		return fallback
+	end
+
+	local function attack_mode(target, melee, now)
+		if melee then return "Melee" end
+		local fighter = target.fighter
+		if shield_state(fighter) == "Equipped" then return "Behind" end
+		if deflecting(fighter, now) then return "Behind" end
+		if shield_state(fighter) == "Stowed" then return "Front" end
+		return "Default"
+	end
+
+	local function reachable(target, eye, melee, knife, mode, anchor)
+		local solved = solve(target, eye, melee, knife, mode, anchor)
+		if solved == nil then return false end
+		return clear(solved.Position + eye, target)
+	end
+
+	local function pick(origin)
+		local objects = FighterController.Objects
+		if type(objects) ~= "table" then return nil end
+
+		local eye = Vector3.new(0, EYE, 0)
+		local list = {}
+		for _, fighter in objects do
+			local target = build_target(fighter)
+			if target and not immune(fighter, target.root) then
+				list[#list + 1] = {
+					fighter = fighter,
+					target = target,
+					distance = (target.root.Position - origin).Magnitude,
+				}
+			end
+		end
+		if #list == 0 then return nil end
+
+		table.sort(list, function(a, b) return a.distance < b.distance end)
+
+		local now = tick()
+		for i = 1, math.min(#list, 4) do
+			local entry = list[i]
+			local target = entry.target
+			local mode = attack_mode(target, false, now)
+			if reachable(target, eye, false, false, mode, target.part.Position) then
+				return entry.fighter
+			end
+		end
+
+		return list[1].fighter
+	end
+
+	local function facing_us(fighter)
+		local server = rb.lastServer or rb.real
+		if server == nil then return true end
+		local who = fighter.Player
+		local model = who and who.Character
+		local root = model and model:FindFirstChild("HumanoidRootPart")
+		if root == nil then return true end
+
+		local ok, rot = pcall(fighter.GetCameraRotation, fighter)
+		if not ok or typeof(rot) ~= "Vector2" then return true end
+
+		local look = CFrame.fromEulerAnglesYXZ(rot.X, rot.Y, 0).LookVector
+		local dir = server.Position - root.Position
+		if dir.Magnitude < 1 then return true end
+		return look:Dot(dir.Unit) > 0.4
+	end
+
+	local function enemy_ready_at(fighter, now)
+		local item = type(fighter) == "table" and fighter.EquippedItem or nil
+		if type(item) ~= "table" then return math.huge end
+
+		local info = item.Info
+		local kind = type(info) == "table" and info.Type or nil
+
+		if kind == "Melee" then
+			local reach = (type(info) == "table" and tonumber(info.Reach)) or 12
+			local where = rb.real and rb.real.Position
+			local who = fighter.Player
+			local model = who and who.Character
+			local root = model and model:FindFirstChild("HumanoidRootPart")
+			if where and root and (root.Position - where).Magnitude > reach + 8 then
+				return math.huge
+			end
+			local cd = rawget(item, "_attack_cooldown")
+			if type(cd) == "number" and cd > now then return cd end
+			return now + REACTION
+		end
+
+		if kind ~= "Gun" then return math.huge end
+
+		local ammo, reserve = ammo_of(item)
+		if ammo <= 0 and reserve <= 0 then return math.huge end
+
+		local entry = activity[fighter]
+		if entry == nil then
+			entry = { last = 0 }
+			activity[fighter] = entry
+		end
+
+		local seen = 0
+		for _, key in { "_last_attack", "_last_shot" } do
+			local v = rawget(item, key)
+			if type(v) == "number" and v > seen then seen = v end
+		end
+		if seen > entry.last then entry.last = seen end
+
+		local reload_time = (type(info) == "table" and tonumber(info.ReloadTime)) or 1.2
+		local ready = now
+
+		local reload = rawget(item, "_reload_cooldown")
+		if type(reload) == "number" and reload > ready then ready = reload end
+		if segment_reloading(item) then ready = math.max(ready, now + reload_time) end
+
+		local equip = rawget(item, "_equip_cooldown")
+		if type(equip) == "number" and equip > ready then ready = equip end
+
+		if ammo <= 0 then
+			ready = math.max(ready, now + reload_time)
+		else
+			local cd = rawget(item, "_shoot_cooldown")
+			if type(cd) == "number" and cd > ready then
+				ready = cd
+			elseif entry.last > 0 then
+				ready = math.max(ready, entry.last + true_cooldown(item))
+			end
+		end
+
+		if ready <= now then
+			ready = now + REACTION
+			if not facing_us(fighter) then ready = ready + TURN_PENALTY end
+		end
+
+		return ready
+	end
+
+	local function bait_scan(now)
+		if now < rb.baitScanAt then return end
+		rb.baitScanAt = now + BAIT_SCAN
+
+		local ok, tagged = pcall(function()
+			return CollectionService:GetTagged("OutOfBoundsPart")
+		end)
+		if not ok or type(tagged) ~= "table" then return end
+
+		table.clear(baitParts)
+		local fallback = nil
+		for _, part in tagged do
+			if part:IsA("BasePart") and part.Parent then
+				if part:GetAttribute("KillDelay") == 0 then
+					baitParts[#baitParts + 1] = part
+				elseif fallback == nil then
+					fallback = part
+				end
+			end
+		end
+
+		if #baitParts == 0 and fallback ~= nil then
+			baitParts[1] = fallback
+		end
+	end
+
+	local function bait_select(now, origin)
+		bait_scan(now)
+
+		if rb.baitPart ~= nil and rb.baitPart.Parent ~= nil then return rb.baitPart end
+
+		local best, bestDistance = nil, math.huge
+		for _, part in baitParts do
+			if part.Parent then
+				local distance = (part.Position - origin).Magnitude
+				if distance < bestDistance then
+					bestDistance, best = distance, part
+				end
+			end
+		end
+
+		rb.baitPart = best
+		rb.baitPose = nil
+		return best
+	end
+
+	local function bait_pose(part, now)
+		if rb.baitPose ~= nil and now < rb.baitAt then return rb.baitPose end
+
+		local size = part.Size
+		rb.baitPose = part.CFrame * CFrame.new(
+			(math.random() - 0.5) * size.X * 0.8,
+			-size.Y / 2 + BAIT_INSET,
+			(math.random() - 0.5) * size.Z * 0.8
+		)
+		rb.baitAt = now + BAIT_HOP
+		return rb.baitPose
+	end
+
+	local function threatened()
+		local server = rb.lastServer or rb.real
+		if server == nil then return false end
+
+		local origin = server.Position
+		local objects = FighterController.Objects
+		if type(objects) ~= "table" then return false end
+
+		for _, fighter in objects do
+			local target = build_target(fighter)
+			if target then
+				if (target.root.Position - origin).Magnitude <= THREAT_DISTANCE then return true end
+			end
+		end
+		return false
+	end
+
+	local function hide_pose(now)
+		if not on("rb_bait") then return void_pose(now) end
+
+		local origin = rb.real and rb.real.Position or Vector3.zero
+		local part = bait_select(now, origin)
+
+		if part == nil then
+			if not rb.baitTold then
+				rb.baitTold = true
+				Library:Notify({ Title = "Bait", Content = "No OutOfBoundsPart on this map, using void", Type = "Warning" })
+			end
+			return void_pose(now)
+		end
+
+		if choice("rb_baittype", "Smart") == "Classic" then
+			return bait_pose(part, now)
+		end
+
+		if threatened() then return bait_pose(part, now) end
+		return void_pose(now)
+	end
+
+	local function target_motion(target, now)
+		local entry = motion[target.fighter]
+		local position = target.root.Position
+
+		if entry == nil then
+			motion[target.fighter] = {
+				pos = position, at = now, speed = 0, vel = Vector3.zero,
+				accel = 0, teleportAt = 0,
+			}
+			return 0, Vector3.zero, 0
+		end
+
+		local dt = now - entry.at
+		if dt > 1 / 60 then
+			local delta = position - entry.pos
+			if delta.Magnitude > 200 then
+				entry.vel = Vector3.zero
+				entry.speed = 0
+				entry.accel = 0
+				entry.teleportAt = now
+			else
+				local instant = delta / dt
+				local previous = entry.vel
+				entry.vel = previous * 0.5 + instant * 0.5
+				entry.speed = entry.speed * 0.5 + entry.vel.Magnitude * 0.5
+				entry.accel = entry.accel * 0.6 + ((entry.vel - previous).Magnitude / dt) * 0.4
+			end
+			entry.pos, entry.at = position, now
+		end
+
+		return entry.speed, entry.vel, entry.accel
+	end
+
+	local function head_radius(part)
+		local size = part.Size
+		return math.max(math.min(size.X, size.Y, size.Z) * 0.5, 0.35)
+	end
+
+	local function aim_point(target, speed, vel, accel, melee)
+		local head = target.part.Position
+		if melee or speed < 8 then return head, 0 end
+
+		local lead = lead_time()
+		if vel.Magnitude > VEL_CAP then vel = vel.Unit * VEL_CAP end
+
+		local offset = vel * lead
+		if offset.Magnitude > LEAD_CAP then offset = offset.Unit * LEAD_CAP end
+
+		local err = accel * lead * lead * 0.5 + speed * net.jitter
+		return head + offset, err
+	end
+
+	local function solve_stable(target, eye, melee, knife, mode, anchor, now, speed)
+		local hold = resurface_stability() * math.clamp(1 - speed / 45, 0, 1)
+
+		if not melee
+			and hold > 0
+			and rb.poseFor == target.fighter
+			and rb.poseMode == mode
+			and rb.pose ~= nil
+			and rb.poseAnchor ~= nil
+			and now < rb.poseUntil
+			and (anchor - rb.poseAnchor).Magnitude <= POKE_DRIFT then
+			if clear(rb.pose.Position + eye, target) then
+				return rb.pose
+			end
+		end
+
+		local solved = solve(target, eye, melee, knife, mode, anchor)
+		if solved then
+			rb.poseUntil = now + hold
+			rb.poseMode = mode
+			rb.poseAnchor = anchor
+		end
+		return solved
+	end
+
+	local function encode_view(pitch, yaw)
+		if rb.viewVector then
+			local ok, value = pcall(Utility.EncodeCameraRotation, Utility, Vector2.new(pitch, yaw))
+			if ok and value ~= nil then return value end
+			rb.viewVector = false
+		end
+		local ok, value = pcall(Utility.EncodeCameraRotation, Utility, math.deg(pitch), math.deg(yaw))
+		if ok and value ~= nil then return value end
+		return nil
+	end
+
+	local function face_server(pose, head, now, forge, force)
+		if UpdateCameraRotation == nil then return end
+		if not force and now < rb.viewAt and forge == nil then return end
+		rb.viewAt = now + VIEW_RATE
+
+		local pitch, yaw
+		if forge ~= nil then
+			pitch, yaw = forge:ToOrientation()
+		else
+			pitch, yaw = CFrame.lookAt(pose.Position, head):ToOrientation()
+		end
+
+		local encoded = encode_view(pitch, yaw)
+		if encoded == nil then return end
+		pcall(function()
+			UpdateCameraRotation:FireServer(encoded, nil)
+		end)
+	end
+
+	local function rage_gates(item)
+		clear_gates(item)
+		pcall(function()
+			item._burst_cooldown = 0
+			item._next_shot = 0
+			item._shoot_cooldown_no_ammo = 0
+		end)
+	end
+
+	local function fire_gun(item, aim, part)
+		if UseItem == nil or ENUM_SHOOT == nil then return false end
+		local id = object_id(item)
+		if id == nil then return false end
+
+		local inner = {
+			[K0] = Utility:EncodeCFrame(aim),
+			[K1] = Utility:EncodeCFrame(aim - Vector3.new(0, 0.07, 0)),
+			[K2] = part,
+			[K3] = Utility:EncodeCFrame(CFrame.new()),
+		}
+
+		local outer = { [K1] = inner }
+		if item.Name == "Revolver" then
+			outer[K2] = false
+			outer[K3] = true
+		else
+			outer[K2] = true
+		end
+
+		rage_gates(item)
+		local ok = pcall(UseItem.FireServer, UseItem, id, ENUM_SHOOT, outer, nil)
+		return ok
+	end
+
+	RunService.Heartbeat:Connect(function()
+		if not on("rb_enabled") then
+			rb.inMatch = false
+			rb_reset()
+			return
+		end
+
+		local fighter = local_fighter()
+		if type(fighter) ~= "table" then
+			rb.inMatch = false
+			rb_reset()
+			return
+		end
+
+		if not alive(fighter) or not in_match() then
+			rb.inMatch = false
+			rb_reset()
+			return
+		end
+
+		local root = rb_root()
+		if not root then
+			rb.inMatch = false
+			rb_reset()
+			return
+		end
+
+		local now = tick()
+
+		if not rb.inMatch then
+			rb.inMatch = true
+			rb.wasBusy = false
+			rb.framesUsed = 0
+			rb.hiding = false
+			rb.hideUntil = 0
+			rb.knifeHoldUntil = 0
+			rb.commitUntil = 0
+			rb.accurateSince = 0
+			rb.locked = nil
+			rb.pose, rb.poseFor, rb.poseMode, rb.poseAnchor = nil, nil, nil, nil
+			rb.poseUntil = 0
+			rb.baitPart, rb.baitPose = nil, nil
+			rb.baitAt, rb.baitScanAt = 0, 0
+			reset_heal()
+			rb.healRetryAt = 0
+			table.clear(shotAt)
+			table.clear(motion)
+			table.clear(activity)
+		end
+
+		install_equip_hook(fighter)
+		set_physics(true)
+		set_fallen(true)
+		ping_sample(now)
+
+		local current = root.CFrame
+		if rb.real ~= nil and rb.lastServer ~= nil
+			and (current.Position - rb.lastServer.Position).Magnitude < 0.05 then
+			write_cframe(root, rb.real)
+			current = root.CFrame
+		end
+		if plausible(current) then
+			rb.real = current
+		end
+		if rb.real == nil then return end
+
+		local character = player.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		if humanoid == nil then return end
+
+		rb.healing = health_save(fighter, humanoid, now)
+		if rb.healing then
+			rb.wasBusy = true
+			rb.framesUsed = 0
+			rb.hiding = false
+			rb.knifeHoldUntil = 0
+			apply_pose(root, hide_pose(now))
+			return
+		end
+
+		if on("rb_camplead") and health_lead() then
+			rb.wasBusy = true
+			rb.framesUsed = 0
+			rb.hiding = false
+			rb.knifeHoldUntil = 0
+			apply_pose(root, hide_pose(now))
+			return
+		end
+
+		rb.slot = resolve_slot(fighter)
+
+		if weapon_busy(fighter, rb.slot, now) then
+			rb.wasBusy = true
+			rb.hiding = false
+			rb.knifeHoldUntil = 0
+			apply_pose(root, hide_pose(now))
+			return
+		end
+
+		local equipped = fighter.EquippedItem
+
+		if should_hide(equipped, now) then
+			rb.wasBusy = true
+			apply_pose(root, hide_pose(now))
+			return
+		end
+
+		if rb.wasBusy then
+			rb.wasBusy = false
+			rb.framesUsed = 0
+			rb.pose, rb.poseFor, rb.poseAnchor = nil, nil, nil
+		end
+
+		if build_target(rb.locked) == nil then
+			rb.locked = pick(rb.real.Position)
+			rb.knifeHoldUntil = 0
+			rb.commitUntil = 0
+			rb.accurateSince = 0
+		end
+
+		local target = build_target(rb.locked)
+		if target == nil then
+			rb.wasBusy = true
+			apply_pose(root, hide_pose(now))
+			return
+		end
+
+		if immune(target.fighter, target.root) then
+			rb.wasBusy = true
+			rb.knifeHoldUntil = 0
+			apply_pose(root, hide_pose(now))
+			return
+		end
+
+		if on("rb_retaliate") and now >= rb.knifeHoldUntil and now >= rb.commitUntil then
+			local ready = enemy_ready_at(target.fighter, now)
+			if ready - now < settle_time() + 0.04 then
+				rb.wasBusy = true
+				apply_pose(root, hide_pose(now))
+				return
+			end
+		end
+
+		local melee = is_melee(equipped)
+		local knife = is_knife(equipped)
+		local info = equipped.Info
+		local kind = type(info) == "table" and info.Type or nil
+		if kind ~= "Gun" and not melee then
+			rb.wasBusy = true
+			apply_pose(root, hide_pose(now))
+			return
+		end
+
+		local crouched = false
+		if type(fighter.IsCrouching) == "function" then
+			local ok, value = pcall(fighter.IsCrouching, fighter)
+			crouched = ok and value == true
+		end
+		local eye = Vector3.new(0, crouched and CROUCH_EYE or EYE, 0)
+
+		local speed, velocity, accel = target_motion(target, now)
+		local point, err = aim_point(target, speed, velocity, accel, melee)
+
+		local entry = motion[target.fighter]
+		if entry and entry.teleportAt > 0 and now - entry.teleportAt < TELEPORT_LOCK then
+			rb.wasBusy = true
+			apply_pose(root, hide_pose(now))
+			return
+		end
+
+		if not melee and err > head_radius(target.part) * 0.9 then
+			if rb.accurateSince == 0 then rb.accurateSince = now end
+			if now - rb.accurateSince < ACCURACY_WAIT then
+				rb.wasBusy = true
+				apply_pose(root, hide_pose(now))
+				return
+			end
+		else
+			rb.accurateSince = 0
+		end
+
+		local mode = attack_mode(target, melee, now)
+		local solved = solve_stable(target, eye, melee, knife, mode, point, now, speed)
+		if not solved then
+			rb.wasBusy = true
+			apply_pose(root, hide_pose(now))
+			return
+		end
+
+		if rb.poseFor ~= target.fighter
+			or rb.pose == nil
+			or (solved.Position - rb.pose.Position).Magnitude > POSE_RESET then
+			rb.settleAt = now + settle_time()
+		end
+		rb.pose, rb.poseFor = solved, target.fighter
+
+		apply_pose(root, solved)
+
+		local hitPart = knife and knife_anchor(target) or target.part
+		if knife then
+			face_server(solved, hitPart.Position, now, target.root.CFrame)
+		else
+			face_server(solved, point, now, nil)
+		end
+
+		if now < rb.knifeHoldUntil then return end
+		if now < rb.settleAt or now < rb.fireAt or not hitPart.Parent then return end
+		if not weapon_ready(equipped, now) then return end
+
+		local origin = solved.Position + eye
+
+		if melee then
+			send_swing(equipped, hitPart, solved, knife)
+			shotAt[equipped] = now + shot_cooldown(equipped)
+			rb.framesUsed += 1
+			rb.fireAt = now + 1 / 120
+			rb.commitUntil = now + COMMIT
+			if knife then
+				rb.knifeHoldUntil = now + KNIFE_HOLD
+			end
+			if on("rb_hidebetween") and rb.framesUsed >= shoot_frames() then
+				enter_hide(equipped, now)
+			end
+			return
+		end
+
+		if (point - origin).Magnitude > GUN_RANGE then return end
+		if (hitPart.Position - origin).Magnitude > GUN_SANITY then return end
+		if not clear(origin, target) then return end
+
+		face_server(solved, point, now, nil, true)
+
+		local aim = CFrame.lookAt(origin, point)
+		if fire_gun(equipped, aim, hitPart) then
+			shotAt[equipped] = now + shot_cooldown(equipped)
+			rb.framesUsed += 1
+			rb.fireAt = now + 1 / 120
+			rb.commitUntil = now + COMMIT
+
+			if on("rb_hidebetween") and rb.framesUsed >= shoot_frames() then
+				enter_hide(equipped, now)
+			end
+		end
+	end)
+end
