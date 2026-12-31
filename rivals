@@ -911,6 +911,7 @@ do
 	local HIDE_SLACK_MIN = 0.05
 	local REACTION = 0.15
 	local TURN_PENALTY = 0.2
+	local CYCLE_MARGIN = 0.08
 
 	local OFFSETS = {
 		Vector3.new(0, 3, 0),
@@ -944,6 +945,8 @@ do
 	local rb = {
 		real = nil,
 		lastServer = nil,
+		exposedPose = nil,
+		exposedAt = 0,
 		pose = nil,
 		poseFor = nil,
 		poseMode = nil,
@@ -982,6 +985,12 @@ do
 		baitScanAt = 0,
 		baitTold = false,
 	}
+
+	local hide_pose
+
+	local function server_pose()
+		return rb.exposedPose or rb.lastServer
+	end
 
 	local function ping_sample(now)
 		if now < rb.pingAt then return end
@@ -1064,6 +1073,8 @@ do
 		set_physics(false)
 		rb.real = nil
 		rb.lastServer = nil
+		rb.exposedPose = nil
+		rb.exposedAt = 0
 		rb.pose, rb.poseFor, rb.poseMode = nil, nil, nil
 		rb.poseUntil = 0
 		rb.locked = nil
@@ -1312,23 +1323,26 @@ do
 		return now >= (shotAt[item] or 0)
 	end
 
+	local function attack_window(item)
+		return settle_time() + (shoot_frames() - 1) * shot_cooldown(item) + CYCLE_MARGIN
+	end
+
 	local function hide_duration(item)
-		local slack = shot_cooldown(item) - settle_time()
-		local lo, hi
-		if slack > HIDE_SLACK_MIN then
-			lo, hi = slack * 0.55, slack
-		else
-			lo, hi = HIDE_FAST_MIN, HIDE_FAST_MAX
-		end
 		if on("rb_voidcycle") then
-			return lo + math.random() * (hi - lo)
+			return math.max(shot_cooldown(item) - attack_window(item), HIDE_FAST_MIN)
 		end
-		return hi
+
+		local slack = shot_cooldown(item) - settle_time()
+		if slack > HIDE_SLACK_MIN then
+			return slack
+		end
+		return HIDE_FAST_MAX
 	end
 
 	local function enter_hide(item, now)
 		rb.hiding = true
 		rb.framesUsed = 0
+		rb.exposedAt = 0
 		rb.hideUntil = math.max(now + hide_duration(item), (shotAt[item] or 0) - settle_time())
 	end
 
@@ -1655,8 +1669,8 @@ do
 	end
 
 	local function facing_us(fighter)
-		local server = rb.lastServer or rb.real
-		if server == nil then return true end
+		local where = server_pose()
+		if where == nil then return true end
 		local who = fighter.Player
 		local model = who and who.Character
 		local root = model and model:FindFirstChild("HumanoidRootPart")
@@ -1666,7 +1680,7 @@ do
 		if not ok or typeof(rot) ~= "Vector2" then return true end
 
 		local look = CFrame.fromEulerAnglesYXZ(rot.X, rot.Y, 0).LookVector
-		local dir = server.Position - root.Position
+		local dir = where.Position - root.Position
 		if dir.Magnitude < 1 then return true end
 		return look:Dot(dir.Unit) > 0.4
 	end
@@ -1680,11 +1694,11 @@ do
 
 		if kind == "Melee" then
 			local reach = (type(info) == "table" and tonumber(info.Reach)) or 12
-			local where = rb.real and rb.real.Position
+			local where = server_pose()
 			local who = fighter.Player
 			local model = who and who.Character
 			local root = model and model:FindFirstChild("HumanoidRootPart")
-			if where and root and (root.Position - where).Magnitude > reach + 8 then
+			if where and root and (root.Position - where.Position).Magnitude > reach + 8 then
 				return math.huge
 			end
 			local cd = rawget(item, "_attack_cooldown")
@@ -1799,10 +1813,10 @@ do
 	end
 
 	local function threatened()
-		local server = rb.lastServer or rb.real
-		if server == nil then return false end
+		local where = server_pose()
+		if where == nil then return false end
 
-		local origin = server.Position
+		local origin = where.Position
 		local objects = FighterController.Objects
 		if type(objects) ~= "table" then return false end
 
@@ -1815,10 +1829,11 @@ do
 		return false
 	end
 
-	function hide_pose(now)
+	hide_pose = function(now)
 		if not on("rb_bait") then return void_pose(now) end
 
-		local origin = rb.real and rb.real.Position or Vector3.zero
+		local where = server_pose()
+		local origin = where and where.Position or Vector3.zero
 		local part = bait_select(now, origin)
 
 		if part == nil then
@@ -2052,6 +2067,8 @@ do
 			rb.hiding = false
 			rb.hideUntil = 0
 			rb.inVoid = false
+			rb.exposedPose = nil
+			rb.exposedAt = 0
 			rb.knifeHoldUntil = 0
 			rb.locked = nil
 			rb.pose, rb.poseFor, rb.poseMode = nil, nil, nil
@@ -2089,6 +2106,7 @@ do
 			rb.wasBusy = true
 			rb.framesUsed = 0
 			rb.hiding = false
+			rb.exposedAt = 0
 			rb.knifeHoldUntil = 0
 			go_hide(root, now)
 			return
@@ -2098,6 +2116,7 @@ do
 			rb.wasBusy = true
 			rb.framesUsed = 0
 			rb.hiding = false
+			rb.exposedAt = 0
 			rb.knifeHoldUntil = 0
 			go_hide(root, now)
 			return
@@ -2108,12 +2127,21 @@ do
 		if weapon_busy(fighter, rb.slot, now) then
 			rb.wasBusy = true
 			rb.hiding = false
+			rb.exposedAt = 0
 			rb.knifeHoldUntil = 0
 			go_hide(root, now)
 			return
 		end
 
 		local equipped = fighter.EquippedItem
+
+		if on("rb_voidcycle")
+			and not rb.hiding
+			and rb.exposedAt > 0
+			and now >= rb.knifeHoldUntil
+			and now - rb.exposedAt >= attack_window(equipped) then
+			enter_hide(equipped, now)
+		end
 
 		if should_hide(equipped, now) then
 			rb.wasBusy = true
@@ -2125,13 +2153,17 @@ do
 			rb.wasBusy = false
 			rb.framesUsed = 0
 			rb.pose, rb.poseFor = nil, nil
+			rb.exposedAt = now
 		end
 
 		if rb.inVoid then
 			rb.inVoid = false
 			rb.pose, rb.poseFor = nil, nil
 			rb.settleAt = now + settle_time()
+			rb.exposedAt = now
 		end
+
+		if rb.exposedAt == 0 then rb.exposedAt = now end
 
 		if build_target(rb.locked) == nil then
 			rb.locked = pick(rb.real.Position)
@@ -2195,6 +2227,7 @@ do
 		rb.pose, rb.poseFor = solved, target.fighter
 
 		apply_pose(root, solved)
+		rb.exposedPose = solved
 
 		local hitPart = knife and knife_anchor(target) or target.part
 		if knife then
