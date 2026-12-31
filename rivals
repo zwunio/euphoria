@@ -900,8 +900,8 @@ do
 	local VIEW_RATE = 0.03
 	local GUN_RANGE = 35
 	local GUN_SANITY = 250
+	local LEAD_CAP = 0.35
 	local VEL_CAP = 600
-	local LEAD_CAP = 14
 	local BAIT_SCAN = 2
 	local BAIT_INSET = 1
 	local BAIT_HOP = 0.01
@@ -909,12 +909,8 @@ do
 	local HIDE_FAST_MIN = 0.02
 	local HIDE_FAST_MAX = 0.07
 	local HIDE_SLACK_MIN = 0.05
-	local POKE_DRIFT = 6
-	local REACTION = 0.22
-	local TURN_PENALTY = 0.18
-	local COMMIT = 0.12
-	local TELEPORT_LOCK = 0.12
-	local ACCURACY_WAIT = 0.3
+	local REACTION = 0.15
+	local TURN_PENALTY = 0.2
 
 	local OFFSETS = {
 		Vector3.new(0, 3, 0),
@@ -951,10 +947,13 @@ do
 		pose = nil,
 		poseFor = nil,
 		poseMode = nil,
-		poseAnchor = nil,
 		poseUntil = 0,
 		settleAt = 0,
 		fireAt = 0,
+		inVoid = false,
+		pingAt = 0,
+		ping = 0.08,
+		jitter = 0.02,
 		inMatch = false,
 		locked = nil,
 		slot = 1,
@@ -972,14 +971,11 @@ do
 		healHp = 0,
 		healRoseAt = 0,
 		knifeHoldUntil = 0,
-		commitUntil = 0,
-		accurateSince = 0,
 		voidPose = nil,
 		voidAt = 0,
 		viewAt = 0,
 		viewVector = true,
 		physics = false,
-		fallen = false,
 		baitPart = nil,
 		baitPose = nil,
 		baitAt = 0,
@@ -987,11 +983,9 @@ do
 		baitTold = false,
 	}
 
-	local net = { ping = 0.08, jitter = 0.02, at = 0 }
-
 	local function ping_sample(now)
-		if now < net.at then return end
-		net.at = now + 0.2
+		if now < rb.pingAt then return end
+		rb.pingAt = now + 0.25
 
 		local value
 		local ok, result = pcall(player.GetNetworkPing, player)
@@ -1007,28 +1001,13 @@ do
 		end
 		if value == nil then return end
 
-		value = math.clamp(value, 0.005, 0.6)
-		net.jitter = net.jitter * 0.8 + math.abs(value - net.ping) * 0.2
-		net.ping = net.ping * 0.75 + value * 0.25
+		value = math.clamp(value, 0.005, 0.5)
+		rb.jitter = rb.jitter * 0.8 + math.abs(value - rb.ping) * 0.2
+		rb.ping = rb.ping * 0.7 + value * 0.3
 	end
 
 	local function settle_time()
-		return math.clamp(net.ping + net.jitter * 2 + 0.035, 0.05, 0.45)
-	end
-
-	local function lead_time()
-		return math.clamp(net.ping + net.jitter, 0.02, 0.3)
-	end
-
-	local fallenOriginal = workspace.FallenPartsDestroyHeight
-
-	local function set_fallen(active)
-		if rb.fallen == active then return end
-		if pcall(function()
-			workspace.FallenPartsDestroyHeight = active and (0 / 0) or fallenOriginal
-		end) then
-			rb.fallen = active
-		end
+		return math.clamp(rb.ping * 2 + rb.jitter + 1 / 30, 0.05, 0.4)
 	end
 
 	local function set_physics(active)
@@ -1083,10 +1062,9 @@ do
 		unbind()
 		put_back(rb_root())
 		set_physics(false)
-		set_fallen(false)
 		rb.real = nil
 		rb.lastServer = nil
-		rb.pose, rb.poseFor, rb.poseMode, rb.poseAnchor = nil, nil, nil, nil
+		rb.pose, rb.poseFor, rb.poseMode = nil, nil, nil
 		rb.poseUntil = 0
 		rb.locked = nil
 		rb.voidPose, rb.voidAt = nil, 0
@@ -1095,13 +1073,18 @@ do
 		rb.hiding = false
 		rb.hideUntil = 0
 		rb.healing = false
+		rb.inVoid = false
 		rb.knifeHoldUntil = 0
-		rb.commitUntil = 0
-		rb.accurateSince = 0
 		rb.baitPart, rb.baitPose = nil, nil
 		rb.baitAt, rb.baitScanAt = 0, 0
 		reset_heal()
 		rb.healRetryAt = 0
+	end
+
+	local function idle(root)
+		unbind()
+		put_back(root)
+		rb.lastServer = nil
 	end
 
 	local function apply_pose(root, pose)
@@ -1117,16 +1100,17 @@ do
 		end)
 	end
 
+	local function go_hide(root, now)
+		rb.inVoid = true
+		apply_pose(root, hide_pose(now))
+	end
+
 	local function void_pose(now)
 		if rb.voidPose == nil or now >= rb.voidAt then
 			rb.voidPose = CFrame.new(
 				math.random(-100000, 100000),
 				math.random(90000, 110000),
 				math.random(-100000, 100000)
-			) * CFrame.Angles(
-				math.random() * math.pi * 2,
-				math.random() * math.pi * 2,
-				math.random() * math.pi * 2
 			)
 			rb.voidAt = now + 0.03
 		end
@@ -1339,7 +1323,7 @@ do
 		if on("rb_voidcycle") then
 			return lo + math.random() * (hi - lo)
 		end
-		return hi - math.random() * (hi - lo) * 0.15
+		return hi
 	end
 
 	local function enter_hide(item, now)
@@ -1552,7 +1536,7 @@ do
 		end
 
 		if not any then return false end
-		return mine > theirs * 1.15
+		return mine > theirs
 	end
 
 	local function immune(fighter, root)
@@ -1562,8 +1546,6 @@ do
 			if entity._invincibility_visual then return true end
 			if entity.IsInvincible == true then return true end
 		end
-		local who = fighter.Player
-		if who and who:GetAttribute("Invincible") == true then return true end
 		return false
 	end
 
@@ -1655,121 +1637,21 @@ do
 		}
 	end
 
-	local function clear(origin, target)
-		local ignore = {}
-		local character = player.Character
-		if character then ignore[#ignore + 1] = character end
-		local viewModels = workspace:FindFirstChild("ViewModels")
-		if viewModels then ignore[#ignore + 1] = viewModels end
-		params.FilterDescendantsInstances = ignore
-
-		local direction = target.part.Position - origin
-		if direction.Magnitude < 0.01 then return true end
-		local hit = workspace:Raycast(origin, direction, params)
-		if hit == nil then return true end
-		if hit.Instance:IsDescendantOf(target.model) then return true end
-		return (hit.Position - target.part.Position).Magnitude < 1.5
-	end
-
-	local function knife_anchor(target)
-		local body = target.model:FindFirstChild("HitboxBody")
-		if body and body:IsA("BasePart") then return body end
-		return target.part
-	end
-
-	local function solve_directional(target, eye, sign, anchor)
-		local look = flat_look(target.root)
-		local side = look:Cross(Vector3.new(0, 1, 0))
-		if side.Magnitude < 1e-3 then
-			side = Vector3.new(1, 0, 0)
-		else
-			side = side.Unit
-		end
-
-		local fallback
-		for _, o in DIRECTIONAL do
-			local position = anchor + look * (sign * o[1]) + Vector3.new(0, o[2], 0) + side * o[3]
-			local facing = CFrame.lookAt(position, target.part.Position)
-			if clear(position + eye, target) then
-				return facing
-			end
-			fallback = fallback or facing
-		end
-		return fallback
-	end
-
-	local function solve(target, eye, melee, knife, mode, anchor)
-		if melee then
-			local point = knife and knife_anchor(target).Position or target.part.Position
-			local distance = knife and KNIFE_STAND or MELEE_STAND
-			return CFrame.lookAt(point - flat_look(target.root) * distance, point)
-		end
-
-		if mode == "Behind" then
-			return solve_directional(target, eye, -1, anchor)
-		end
-		if mode == "Front" then
-			return solve_directional(target, eye, 1, anchor)
-		end
-
-		local fallback
-		for _, offset in OFFSETS do
-			local position = anchor + offset
-			local facing = CFrame.lookAt(position, target.part.Position)
-			if clear(position + eye, target) then
-				return facing
-			end
-			fallback = fallback or facing
-		end
-		return fallback
-	end
-
-	local function attack_mode(target, melee, now)
-		if melee then return "Melee" end
-		local fighter = target.fighter
-		if shield_state(fighter) == "Equipped" then return "Behind" end
-		if deflecting(fighter, now) then return "Behind" end
-		if shield_state(fighter) == "Stowed" then return "Front" end
-		return "Default"
-	end
-
-	local function reachable(target, eye, melee, knife, mode, anchor)
-		local solved = solve(target, eye, melee, knife, mode, anchor)
-		if solved == nil then return false end
-		return clear(solved.Position + eye, target)
-	end
-
 	local function pick(origin)
 		local objects = FighterController.Objects
 		if type(objects) ~= "table" then return nil end
 
-		local eye = Vector3.new(0, EYE, 0)
-		local list = {}
+		local best, bestDistance = nil, math.huge
 		for _, fighter in objects do
 			local target = build_target(fighter)
 			if target and not immune(fighter, target.root) then
-				list[#list + 1] = {
-					fighter = fighter,
-					target = target,
-					distance = (target.root.Position - origin).Magnitude,
-				}
+				local distance = (target.root.Position - origin).Magnitude
+				if distance < bestDistance then
+					bestDistance, best = distance, fighter
+				end
 			end
 		end
-		if #list == 0 then return nil end
-
-		table.sort(list, function(a, b) return a.distance < b.distance end)
-
-		local now = tick()
-		for i = 1, math.min(#list, 4) do
-			local entry = list[i]
-			local target = entry.target
-			local mode = attack_mode(target, false, now)
-			if reachable(target, eye, false, false, mode, target.part.Position) then
-				return entry.fighter
-			end
-		end
-
-		return list[1].fighter
+		return best
 	end
 
 	local function facing_us(fighter)
@@ -1933,7 +1815,7 @@ do
 		return false
 	end
 
-	local function hide_pose(now)
+	function hide_pose(now)
 		if not on("rb_bait") then return void_pose(now) end
 
 		local origin = rb.real and rb.real.Position or Vector3.zero
@@ -1960,11 +1842,8 @@ do
 		local position = target.root.Position
 
 		if entry == nil then
-			motion[target.fighter] = {
-				pos = position, at = now, speed = 0, vel = Vector3.zero,
-				accel = 0, teleportAt = 0,
-			}
-			return 0, Vector3.zero, 0
+			motion[target.fighter] = { pos = position, at = now, speed = 0, vel = Vector3.zero }
+			return 0, Vector3.zero
 		end
 
 		local dt = now - entry.at
@@ -1973,38 +1852,92 @@ do
 			if delta.Magnitude > 200 then
 				entry.vel = Vector3.zero
 				entry.speed = 0
-				entry.accel = 0
-				entry.teleportAt = now
 			else
 				local instant = delta / dt
-				local previous = entry.vel
-				entry.vel = previous * 0.5 + instant * 0.5
+				entry.vel = entry.vel * 0.5 + instant * 0.5
 				entry.speed = entry.speed * 0.5 + entry.vel.Magnitude * 0.5
-				entry.accel = entry.accel * 0.6 + ((entry.vel - previous).Magnitude / dt) * 0.4
 			end
 			entry.pos, entry.at = position, now
 		end
 
-		return entry.speed, entry.vel, entry.accel
+		return entry.speed, entry.vel
 	end
 
-	local function head_radius(part)
-		local size = part.Size
-		return math.max(math.min(size.X, size.Y, size.Z) * 0.5, 0.35)
+	local function clear(origin, target)
+		local ignore = {}
+		local character = player.Character
+		if character then ignore[#ignore + 1] = character end
+		local viewModels = workspace:FindFirstChild("ViewModels")
+		if viewModels then ignore[#ignore + 1] = viewModels end
+		params.FilterDescendantsInstances = ignore
+
+		local direction = target.part.Position - origin
+		if direction.Magnitude < 0.01 then return true end
+		local hit = workspace:Raycast(origin, direction, params)
+		if hit == nil then return true end
+		return hit.Instance:IsDescendantOf(target.model)
 	end
 
-	local function aim_point(target, speed, vel, accel, melee)
-		local head = target.part.Position
-		if melee or speed < 8 then return head, 0 end
+	local function knife_anchor(target)
+		local body = target.model:FindFirstChild("HitboxBody")
+		if body and body:IsA("BasePart") then return body end
+		return target.part
+	end
 
-		local lead = lead_time()
-		if vel.Magnitude > VEL_CAP then vel = vel.Unit * VEL_CAP end
+	local function solve_directional(target, eye, sign, anchor)
+		local look = flat_look(target.root)
+		local side = look:Cross(Vector3.new(0, 1, 0))
+		if side.Magnitude < 1e-3 then
+			side = Vector3.new(1, 0, 0)
+		else
+			side = side.Unit
+		end
 
-		local offset = vel * lead
-		if offset.Magnitude > LEAD_CAP then offset = offset.Unit * LEAD_CAP end
+		local fallback
+		for _, o in DIRECTIONAL do
+			local position = anchor + look * (sign * o[1]) + Vector3.new(0, o[2], 0) + side * o[3]
+			local facing = CFrame.lookAt(position, target.part.Position)
+			if clear(position + eye, target) then
+				return facing
+			end
+			fallback = fallback or facing
+		end
+		return fallback
+	end
 
-		local err = accel * lead * lead * 0.5 + speed * net.jitter
-		return head + offset, err
+	local function solve(target, eye, melee, knife, mode, anchor)
+		if melee then
+			local point = knife and knife_anchor(target).Position or target.part.Position
+			local distance = knife and KNIFE_STAND or MELEE_STAND
+			return CFrame.lookAt(point - flat_look(target.root) * distance, point)
+		end
+
+		if mode == "Behind" then
+			return solve_directional(target, eye, -1, anchor)
+		end
+		if mode == "Front" then
+			return solve_directional(target, eye, 1, anchor)
+		end
+
+		local fallback
+		for _, offset in OFFSETS do
+			local position = anchor + offset
+			local facing = CFrame.lookAt(position, target.part.Position)
+			if clear(position + eye, target) then
+				return facing
+			end
+			fallback = fallback or facing
+		end
+		return fallback
+	end
+
+	local function attack_mode(target, melee, now)
+		if melee then return "Melee" end
+		local fighter = target.fighter
+		if shield_state(fighter) == "Equipped" then return "Behind" end
+		if deflecting(fighter, now) then return "Behind" end
+		if shield_state(fighter) == "Stowed" then return "Front" end
+		return "Default"
 	end
 
 	local function solve_stable(target, eye, melee, knife, mode, anchor, now, speed)
@@ -2015,9 +1948,7 @@ do
 			and rb.poseFor == target.fighter
 			and rb.poseMode == mode
 			and rb.pose ~= nil
-			and rb.poseAnchor ~= nil
-			and now < rb.poseUntil
-			and (anchor - rb.poseAnchor).Magnitude <= POKE_DRIFT then
+			and now < rb.poseUntil then
 			if clear(rb.pose.Position + eye, target) then
 				return rb.pose
 			end
@@ -2027,7 +1958,6 @@ do
 		if solved then
 			rb.poseUntil = now + hold
 			rb.poseMode = mode
-			rb.poseAnchor = anchor
 		end
 		return solved
 	end
@@ -2043,9 +1973,9 @@ do
 		return nil
 	end
 
-	local function face_server(pose, head, now, forge, force)
+	local function face_server(pose, head, now, forge)
 		if UpdateCameraRotation == nil then return end
-		if not force and now < rb.viewAt and forge == nil then return end
+		if now < rb.viewAt and forge == nil then return end
 		rb.viewAt = now + VIEW_RATE
 
 		local pitch, yaw
@@ -2062,19 +1992,10 @@ do
 		end)
 	end
 
-	local function rage_gates(item)
-		clear_gates(item)
-		pcall(function()
-			item._burst_cooldown = 0
-			item._next_shot = 0
-			item._shoot_cooldown_no_ammo = 0
-		end)
-	end
-
 	local function fire_gun(item, aim, part)
-		if UseItem == nil or ENUM_SHOOT == nil then return false end
+		if UseItem == nil or ENUM_SHOOT == nil then return end
 		local id = object_id(item)
-		if id == nil then return false end
+		if id == nil then return end
 
 		local inner = {
 			[K0] = Utility:EncodeCFrame(aim),
@@ -2091,9 +2012,8 @@ do
 			outer[K2] = true
 		end
 
-		rage_gates(item)
-		local ok = pcall(UseItem.FireServer, UseItem, id, ENUM_SHOOT, outer, nil)
-		return ok
+		clear_gates(item)
+		pcall(UseItem.FireServer, UseItem, id, ENUM_SHOOT, outer, nil)
 	end
 
 	RunService.Heartbeat:Connect(function()
@@ -2131,11 +2051,10 @@ do
 			rb.framesUsed = 0
 			rb.hiding = false
 			rb.hideUntil = 0
+			rb.inVoid = false
 			rb.knifeHoldUntil = 0
-			rb.commitUntil = 0
-			rb.accurateSince = 0
 			rb.locked = nil
-			rb.pose, rb.poseFor, rb.poseMode, rb.poseAnchor = nil, nil, nil, nil
+			rb.pose, rb.poseFor, rb.poseMode = nil, nil, nil
 			rb.poseUntil = 0
 			rb.baitPart, rb.baitPose = nil, nil
 			rb.baitAt, rb.baitScanAt = 0, 0
@@ -2148,7 +2067,6 @@ do
 
 		install_equip_hook(fighter)
 		set_physics(true)
-		set_fallen(true)
 		ping_sample(now)
 
 		local current = root.CFrame
@@ -2172,7 +2090,7 @@ do
 			rb.framesUsed = 0
 			rb.hiding = false
 			rb.knifeHoldUntil = 0
-			apply_pose(root, hide_pose(now))
+			go_hide(root, now)
 			return
 		end
 
@@ -2181,7 +2099,7 @@ do
 			rb.framesUsed = 0
 			rb.hiding = false
 			rb.knifeHoldUntil = 0
-			apply_pose(root, hide_pose(now))
+			go_hide(root, now)
 			return
 		end
 
@@ -2191,7 +2109,7 @@ do
 			rb.wasBusy = true
 			rb.hiding = false
 			rb.knifeHoldUntil = 0
-			apply_pose(root, hide_pose(now))
+			go_hide(root, now)
 			return
 		end
 
@@ -2199,42 +2117,42 @@ do
 
 		if should_hide(equipped, now) then
 			rb.wasBusy = true
-			apply_pose(root, hide_pose(now))
+			go_hide(root, now)
 			return
 		end
 
 		if rb.wasBusy then
 			rb.wasBusy = false
 			rb.framesUsed = 0
-			rb.pose, rb.poseFor, rb.poseAnchor = nil, nil, nil
+			rb.pose, rb.poseFor = nil, nil
+		end
+
+		if rb.inVoid then
+			rb.inVoid = false
+			rb.pose, rb.poseFor = nil, nil
+			rb.settleAt = now + settle_time()
 		end
 
 		if build_target(rb.locked) == nil then
 			rb.locked = pick(rb.real.Position)
 			rb.knifeHoldUntil = 0
-			rb.commitUntil = 0
-			rb.accurateSince = 0
 		end
 
 		local target = build_target(rb.locked)
-		if target == nil then
-			rb.wasBusy = true
-			apply_pose(root, hide_pose(now))
-			return
-		end
+		if target == nil then idle(root) return end
 
 		if immune(target.fighter, target.root) then
 			rb.wasBusy = true
 			rb.knifeHoldUntil = 0
-			apply_pose(root, hide_pose(now))
+			go_hide(root, now)
 			return
 		end
 
-		if on("rb_retaliate") and now >= rb.knifeHoldUntil and now >= rb.commitUntil then
+		if on("rb_retaliate") and now >= rb.knifeHoldUntil then
 			local ready = enemy_ready_at(target.fighter, now)
-			if ready - now < settle_time() + 0.04 then
+			if ready - now < settle_time() + 0.03 then
 				rb.wasBusy = true
-				apply_pose(root, hide_pose(now))
+				go_hide(root, now)
 				return
 			end
 		end
@@ -2243,11 +2161,7 @@ do
 		local knife = is_knife(equipped)
 		local info = equipped.Info
 		local kind = type(info) == "table" and info.Type or nil
-		if kind ~= "Gun" and not melee then
-			rb.wasBusy = true
-			apply_pose(root, hide_pose(now))
-			return
-		end
+		if kind ~= "Gun" and not melee then idle(root) return end
 
 		local crouched = false
 		if type(fighter.IsCrouching) == "function" then
@@ -2256,32 +2170,20 @@ do
 		end
 		local eye = Vector3.new(0, crouched and CROUCH_EYE or EYE, 0)
 
-		local speed, velocity, accel = target_motion(target, now)
-		local point, err = aim_point(target, speed, velocity, accel, melee)
+		local speed, velocity = target_motion(target, now)
+		local anchor = target.part.Position
 
-		local entry = motion[target.fighter]
-		if entry and entry.teleportAt > 0 and now - entry.teleportAt < TELEPORT_LOCK then
-			rb.wasBusy = true
-			apply_pose(root, hide_pose(now))
-			return
-		end
-
-		if not melee and err > head_radius(target.part) * 0.9 then
-			if rb.accurateSince == 0 then rb.accurateSince = now end
-			if now - rb.accurateSince < ACCURACY_WAIT then
-				rb.wasBusy = true
-				apply_pose(root, hide_pose(now))
-				return
-			end
-		else
-			rb.accurateSince = 0
+		if not melee and speed > 20 then
+			local vel = velocity
+			if vel.Magnitude > VEL_CAP then vel = vel.Unit * VEL_CAP end
+			anchor = anchor + vel * math.clamp(settle_time(), 0, LEAD_CAP)
 		end
 
 		local mode = attack_mode(target, melee, now)
-		local solved = solve_stable(target, eye, melee, knife, mode, point, now, speed)
+		local solved = solve_stable(target, eye, melee, knife, mode, anchor, now, speed)
 		if not solved then
 			rb.wasBusy = true
-			apply_pose(root, hide_pose(now))
+			go_hide(root, now)
 			return
 		end
 
@@ -2298,21 +2200,25 @@ do
 		if knife then
 			face_server(solved, hitPart.Position, now, target.root.CFrame)
 		else
-			face_server(solved, point, now, nil)
+			face_server(solved, hitPart.Position, now, nil)
 		end
 
 		if now < rb.knifeHoldUntil then return end
 		if now < rb.settleAt or now < rb.fireAt or not hitPart.Parent then return end
 		if not weapon_ready(equipped, now) then return end
 
-		local origin = solved.Position + eye
+		local held = rb.lastServer
+		if held == nil then return end
+		if (held.Position - solved.Position).Magnitude > 0.05 then return end
+
+		local origin = held.Position + eye
+		local aim = CFrame.lookAt(origin, hitPart.Position)
 
 		if melee then
-			send_swing(equipped, hitPart, solved, knife)
+			send_swing(equipped, hitPart, held, knife)
 			shotAt[equipped] = now + shot_cooldown(equipped)
 			rb.framesUsed += 1
 			rb.fireAt = now + 1 / 120
-			rb.commitUntil = now + COMMIT
 			if knife then
 				rb.knifeHoldUntil = now + KNIFE_HOLD
 			end
@@ -2322,22 +2228,17 @@ do
 			return
 		end
 
-		if (point - origin).Magnitude > GUN_RANGE then return end
+		if (anchor - origin).Magnitude > GUN_RANGE then return end
 		if (hitPart.Position - origin).Magnitude > GUN_SANITY then return end
 		if not clear(origin, target) then return end
 
-		face_server(solved, point, now, nil, true)
+		fire_gun(equipped, aim, hitPart)
+		shotAt[equipped] = now + shot_cooldown(equipped)
+		rb.framesUsed += 1
+		rb.fireAt = now + 1 / 120
 
-		local aim = CFrame.lookAt(origin, point)
-		if fire_gun(equipped, aim, hitPart) then
-			shotAt[equipped] = now + shot_cooldown(equipped)
-			rb.framesUsed += 1
-			rb.fireAt = now + 1 / 120
-			rb.commitUntil = now + COMMIT
-
-			if on("rb_hidebetween") and rb.framesUsed >= shoot_frames() then
-				enter_hide(equipped, now)
-			end
+		if on("rb_hidebetween") and rb.framesUsed >= shoot_frames() then
+			enter_hide(equipped, now)
 		end
 	end)
 end
