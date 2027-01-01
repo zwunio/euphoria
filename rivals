@@ -95,7 +95,6 @@ local function paired(section, toggleTitle, sliderTitle, flag, default, min, max
 end
 
 add_toggle(RagebotSection, "Enabled", "rb_enabled", false)
-add_toggle(RagebotSection, "Prioritize Attackers", "rb_attackers", false)
 add_dropdown(RagebotSection, "Weapon Slot", "rb_slot", "Primary", { "Primary", "Secondary", "Melee" })
 add_dropdown(RagebotSection, "On Empty", "rb_onempty", "Reload", { "Reload", "Swap" })
 add_slider(RagebotSection, "Shoot Frames", "rb_shootframes", 1, 1, 10, "")
@@ -776,10 +775,12 @@ if type(Gun._Recoil) == "function" then
 	end)
 end
 
+local rage_active = false
+
 if OutOfBounds and type(OutOfBounds.IsOutOfBounds) == "function" then
 	local original_oob
 	original_oob = hookfunction(OutOfBounds.IsOutOfBounds, function(...)
-		if on("rb_enabled") then return false end
+		if rage_active then return false end
 		return original_oob(...)
 	end)
 end
@@ -940,9 +941,9 @@ do
 	local LEAD_MAX = 16
 	local VEL_CAP = 300
 	local ACC_CAP = 1200
-	local ATTACKER_WINDOW = 4
 	local IMMUNE_DROP = 0.6
-	local RETALIATE_PATIENCE = 3
+	local STALL_DROP = 0.75
+	local REAL_LIMIT = 20000
 	local BAIT_SCAN = 2
 	local BAIT_INSET = 1
 	local BAIT_HOP = 0.01
@@ -976,71 +977,7 @@ do
 	local shotAt = setmetatable({}, { __mode = "k" })
 	local motion = setmetatable({}, { __mode = "k" })
 	local enemyState = setmetatable({}, { __mode = "k" })
-	local attackerAt = setmetatable({}, { __mode = "k" })
 	local baitParts = {}
-
-	local lastAttacker, lastAttackerAt = nil, 0
-	local hurtHooked = false
-
-	local function fighter_of(who)
-		local objects = FighterController.Objects
-		if type(objects) ~= "table" then return nil end
-		for _, f in objects do
-			if type(f) == "table" and f.Player == who then return f end
-		end
-		return nil
-	end
-
-	local function note_attacker(who)
-		if who == nil or who == player then return end
-		local f = fighter_of(who)
-		if f == nil then return end
-		local now = tick()
-		attackerAt[f] = now
-		lastAttacker, lastAttackerAt = f, now
-	end
-
-	local function install_hurt_hook()
-		if hurtHooked then return end
-
-		local f = local_fighter()
-		if type(f) ~= "table" then return end
-
-		local mt = getmetatable(f)
-		if type(mt) ~= "table" then return end
-
-		local original = rawget(mt, "ReplicateFromServer")
-		if type(original) ~= "function" then return end
-
-		if type(f.ToEnum) ~= "function" then return end
-		local ok, hurtEnum = pcall(f.ToEnum, f, "HurtEffect")
-		if not ok or hurtEnum == nil then return end
-
-		local installed = pcall(function()
-			rawset(f, "ReplicateFromServer", function(self, event, ...)
-				if event == "EntityChanged" then
-					local key, value = ...
-					if key == hurtEnum or key == "HurtEffect" then
-						if type(value) == "table" then
-							pcall(function()
-								local inst = value["\2"]
-								if typeof(inst) == "Instance" then
-									local who = Players:GetPlayerFromCharacter(inst.Parent)
-									if who == nil then
-										who = Players:GetPlayerFromCharacter(inst)
-									end
-									if who then note_attacker(who) end
-								end
-							end)
-						end
-					end
-				end
-				return original(self, event, ...)
-			end)
-		end)
-
-		if installed then hurtHooked = true end
-	end
 
 	local rb = {
 		real = nil,
@@ -1060,12 +997,14 @@ do
 		inMatch = false,
 		locked = nil,
 		immuneSince = nil,
+		stallSince = nil,
 		slot = 1,
 		equipAt = 0,
 		reloadAt = 0,
-		cycleAnchor = 0,
+		hiding = false,
+		hideUntil = 0,
+		attackUntil = 0,
 		sinceShot = 0,
-		waitSince = nil,
 		healing = false,
 		healPhase = "idle",
 		healStart = 0,
@@ -1079,6 +1018,8 @@ do
 		viewAt = 0,
 		viewVector = true,
 		physics = false,
+		destroySet = false,
+		destroyOrig = nil,
 		baitPart = nil,
 		baitPose = nil,
 		baitAt = 0,
@@ -1106,24 +1047,6 @@ do
 		return math.max(num("rb_attacktime"), 0.01)
 	end
 
-	local function cycle_period()
-		return hide_time() + settle_time() + attack_time()
-	end
-
-	local function cycle_phase(now)
-		if not on("rb_voidspam") then return "attack" end
-
-		local period = cycle_period()
-		if period <= 0 then return "attack" end
-
-		rb.cycleAnchor = now - ((now - rb.cycleAnchor) % period)
-		local elapsed = now - rb.cycleAnchor
-
-		if elapsed < hide_time() then return "hide" end
-		if elapsed < hide_time() + settle_time() then return "settle" end
-		return "attack"
-	end
-
 	local function set_physics(active)
 		if rb.physics == active then return end
 		local setter = setfflag or set_fflag
@@ -1133,12 +1056,25 @@ do
 		end
 	end
 
-	local function sane(cf)
-		if typeof(cf) ~= "CFrame" then return false end
-		local p = cf.Position
-		if p ~= p then return false end
-		if math.abs(p.X) > 1e7 or math.abs(p.Y) > 1e7 or math.abs(p.Z) > 1e7 then return false end
-		return true
+	local function set_destroy(active)
+		if rb.destroySet == active then return end
+		if active then
+			with_identity(8, function()
+				if rb.destroyOrig == nil then
+					rb.destroyOrig = workspace.FallenPartsDestroyHeight
+				end
+				workspace.FallenPartsDestroyHeight = -math.huge
+			end)
+			rb.destroySet = true
+		else
+			if rb.destroyOrig ~= nil then
+				local original = rb.destroyOrig
+				with_identity(8, function()
+					workspace.FallenPartsDestroyHeight = original
+				end)
+			end
+			rb.destroySet = false
+		end
 	end
 
 	local function rb_root()
@@ -1177,16 +1113,20 @@ do
 		unbind()
 		put_back(rb_root())
 		set_physics(false)
+		set_destroy(false)
+		rage_active = false
 		rb.real = nil
 		rb.realVel = nil
 		rb.pose, rb.poseFor, rb.poseMode = nil, nil, nil
 		rb.poseUntil = 0
 		rb.locked = nil
 		rb.immuneSince = nil
+		rb.stallSince = nil
 		rb.voidPose, rb.voidAt = nil, 0
-		rb.cycleAnchor = 0
+		rb.hiding = false
+		rb.hideUntil = 0
+		rb.attackUntil = 0
 		rb.sinceShot = 0
-		rb.waitSince = nil
 		rb.healing = false
 		rb.knifeHoldUntil = 0
 		rb.baitPart, rb.baitPose = nil, nil
@@ -1199,6 +1139,7 @@ do
 		unbind()
 		put_back(root)
 		rb.pose, rb.poseFor = nil, nil
+		rb.stallSince = nil
 	end
 
 	local function apply_pose(root, pose)
@@ -1229,8 +1170,8 @@ do
 		local depth = math.max(num("rb_voiddepth"), 1000)
 		local spread = math.max(num("rb_voidspread"), 0)
 
-		local y = depth + (math.random() * 2 - 1) * spread * 0.5
-		if y < 1000 then y = 1000 end
+		local y = -(depth + (math.random() * 2 - 1) * spread * 0.25)
+		if y > -1000 then y = -1000 end
 
 		rb.voidPose = CFrame.new(
 			(math.random() * 2 - 1) * spread,
@@ -1244,7 +1185,7 @@ do
 	if CameraController and type(CameraController.Update) == "function" then
 		local original_update = CameraController.Update
 		CameraController.Update = function(...)
-			if rb.real ~= nil and on("rb_enabled") and rb.poseWritten and not rb.restored then
+			if rb.real ~= nil and rb.poseWritten and not rb.restored then
 				local r = rb.poseRoot
 				if r and r.Parent then
 					write_cframe(r, rb.real)
@@ -1424,9 +1365,9 @@ do
 		return now >= (shotAt[item] or 0)
 	end
 
-	local function enemy_safe_until(fighter, now)
+	local function enemy_safe(fighter, now)
 		local item = fighter.EquippedItem
-		if type(item) ~= "table" then return now + 1 end
+		if type(item) ~= "table" then return false end
 
 		local st = enemyState[fighter]
 		if st == nil then
@@ -1448,10 +1389,10 @@ do
 		end
 		st.ammo = ammo
 
-		if ammo <= 0 then return now + 0.5 end
-		if now < st.equip then return st.equip end
-		if st.drop > 0 then return st.drop + st.cd end
-		return now
+		if ammo <= 0 then return true end
+		if now < st.equip then return true end
+		if st.drop > 0 and now - st.drop < st.cd then return true end
+		return false
 	end
 
 	local function segment_reloading(item)
@@ -1746,26 +1687,18 @@ do
 		}
 	end
 
-	local function pick(origin)
+	local function pick()
 		local objects = FighterController.Objects
 		if type(objects) ~= "table" then return nil end
 
-		local now = tick()
 		local pool = {}
-		local recent, recentAt = nil, 0
-
 		for _, fighter in objects do
 			local target = build_target(fighter)
 			if target and not immune(fighter, target.root) then
 				pool[#pool + 1] = fighter
-				local at = attackerAt[fighter]
-				if at and now - at < ATTACKER_WINDOW and at > recentAt then
-					recentAt, recent = at, fighter
-				end
 			end
 		end
 
-		if on("rb_attackers") and recent ~= nil then return recent end
 		if #pool == 0 then return nil end
 		return pool[math.random(#pool)]
 	end
@@ -1885,7 +1818,7 @@ do
 		local dt = now - entry.at
 		if dt > 1 / 60 then
 			local delta = position - entry.pos
-			if delta.Magnitude > 200 or position.Magnitude > 1000000 then
+			if delta.Magnitude > 200 or position.Magnitude > REAL_LIMIT then
 				entry.vel = Vector3.zero
 				entry.acc = Vector3.zero
 				entry.speed = 0
@@ -1961,7 +1894,7 @@ do
 		for _, o in DIRECTIONAL do
 			local position = anchor + look * (sign * o[1]) + Vector3.new(0, o[2], 0) + side * o[3]
 			local facing = CFrame.lookAt(position, aimPoint)
-			if clear(position + eye, target, aimPoint) then
+			if (aimPoint - position).Magnitude <= GUN_RANGE and clear(position + eye, target, aimPoint) then
 				return facing
 			end
 			fallback = fallback or facing
@@ -1987,7 +1920,7 @@ do
 		for _, offset in OFFSETS do
 			local position = anchor + offset
 			local facing = CFrame.lookAt(position, aimPoint)
-			if clear(position + eye, target, aimPoint) then
+			if (aimPoint - position).Magnitude <= GUN_RANGE and clear(position + eye, target, aimPoint) then
 				return facing
 			end
 			fallback = fallback or facing
@@ -2013,7 +1946,9 @@ do
 			and rb.poseMode == mode
 			and rb.pose ~= nil
 			and now < rb.poseUntil then
-			if clear(rb.pose.Position + eye, target, aimPoint) then
+			local origin = rb.pose.Position + eye
+			if (aimPoint - rb.pose.Position).Magnitude <= GUN_RANGE
+				and clear(origin, target, aimPoint) then
 				return rb.pose
 			end
 		end
@@ -2085,9 +2020,13 @@ do
 		apply_pose(root, hide_pose(now))
 	end
 
-	RunService.Heartbeat:Connect(function()
-		install_hurt_hook()
+	local function start_hide(now, duration)
+		rb.hiding = true
+		rb.hideUntil = now + duration
+		rb.sinceShot = 0
+	end
 
+	RunService.Heartbeat:Connect(function()
 		if not on("rb_enabled") then
 			rb.inMatch = false
 			rb_reset()
@@ -2118,12 +2057,14 @@ do
 
 		if not rb.inMatch then
 			rb.inMatch = true
-			rb.cycleAnchor = now
+			rb.hiding = false
+			rb.hideUntil = 0
+			rb.attackUntil = now + settle_time() + attack_time()
 			rb.sinceShot = 0
-			rb.waitSince = nil
 			rb.knifeHoldUntil = 0
 			rb.locked = nil
 			rb.immuneSince = nil
+			rb.stallSince = nil
 			rb.pose, rb.poseFor, rb.poseMode = nil, nil, nil
 			rb.poseUntil = 0
 			rb.baitPart, rb.baitPose = nil, nil
@@ -2133,12 +2074,12 @@ do
 			table.clear(shotAt)
 			table.clear(motion)
 			table.clear(enemyState)
-			table.clear(attackerAt)
-			lastAttacker, lastAttackerAt = nil, 0
 		end
 
+		rage_active = true
 		install_equip_hook(fighter)
 		set_physics(true)
+		set_destroy(true)
 
 		if now >= rb.pingAt then
 			rb.pingAt = now + 0.25
@@ -2165,10 +2106,11 @@ do
 		end
 
 		local current = root.CFrame
-		if sane(current) then
+		local p = current.Position
+		if p == p and p.Magnitude < REAL_LIMIT then
 			rb.real = current
 			local ok, vel = pcall(function() return root.AssemblyLinearVelocity end)
-			if ok and typeof(vel) == "Vector3" and vel == vel then
+			if ok and typeof(vel) == "Vector3" and vel == vel and vel.Magnitude < 2000 then
 				rb.realVel = vel
 			end
 		end
@@ -2181,12 +2123,14 @@ do
 		rb.healing = health_save(fighter, humanoid, now)
 		if rb.healing then
 			rb.knifeHoldUntil = 0
+			rb.hiding = false
 			go_hide(root, now)
 			return
 		end
 
 		if on("rb_camplead") and health_lead() then
 			rb.knifeHoldUntil = 0
+			rb.hiding = false
 			go_hide(root, now)
 			return
 		end
@@ -2195,49 +2139,25 @@ do
 
 		if weapon_busy(fighter, rb.slot, now) then
 			rb.knifeHoldUntil = 0
+			rb.hiding = false
 			go_hide(root, now)
 			return
 		end
 
 		local equipped = fighter.EquippedItem
 
-		rb.sinceShot += 1
-
-		local phase = cycle_phase(now)
-
-		if now < rb.knifeHoldUntil then
-			phase = "attack"
-		elseif phase ~= "hide" then
-			if (shotAt[equipped] or 0) > rb.cycleAnchor + cycle_period() then
-				phase = "hide"
-			end
-		end
-
-		if phase == "hide" then
-			go_hide(root, now)
-			return
-		end
-
-		if on("rb_attackers") and lastAttacker ~= nil and now - lastAttackerAt < ATTACKER_WINDOW then
-			local at = build_target(lastAttacker)
-			if at ~= nil and not immune(lastAttacker, at.root) and rb.locked ~= lastAttacker then
-				rb.locked = lastAttacker
-				rb.immuneSince = nil
-				rb.knifeHoldUntil = 0
-				rb.pose, rb.poseFor = nil, nil
-			end
-		end
-
 		if rb.locked ~= nil then
 			local lockedTarget = build_target(rb.locked)
 			if lockedTarget == nil then
 				rb.locked = nil
 				rb.immuneSince = nil
+				rb.stallSince = nil
 			elseif immune(rb.locked, lockedTarget.root) then
 				if rb.immuneSince == nil then rb.immuneSince = now end
 				if now - rb.immuneSince > IMMUNE_DROP then
 					rb.locked = nil
 					rb.immuneSince = nil
+					rb.stallSince = nil
 				end
 			else
 				rb.immuneSince = nil
@@ -2245,9 +2165,11 @@ do
 		end
 
 		if rb.locked == nil then
-			rb.locked = pick(rb.real.Position)
+			rb.locked = pick()
 			rb.knifeHoldUntil = 0
 			rb.immuneSince = nil
+			rb.stallSince = nil
+			rb.pose, rb.poseFor = nil, nil
 		end
 
 		local target = build_target(rb.locked)
@@ -2262,19 +2184,45 @@ do
 			return
 		end
 
-		if on("rb_retaliate") and now >= rb.knifeHoldUntil then
-			local safeUntil = enemy_safe_until(target.fighter, now)
-			local needed = settle_time() + 1 / 60
+		local speed, velocity, accel = target_motion(target, now)
 
-			if safeUntil - now < needed then
-				if rb.waitSince == nil then rb.waitSince = now end
-				if now - rb.waitSince < RETALIATE_PATIENCE then
+		rb.sinceShot += 1
+
+		local ready = weapon_ready(equipped, now)
+		local safe = on("rb_retaliate") and enemy_safe(target.fighter, now) or false
+
+		if on("rb_voidspam") and now >= rb.knifeHoldUntil then
+			if rb.hiding then
+				if now < rb.hideUntil and not (safe and ready) then
 					go_hide(root, now)
 					return
 				end
-			else
-				rb.waitSince = nil
+				rb.hiding = false
+				rb.attackUntil = now + settle_time() + attack_time()
+				rb.pose, rb.poseFor = nil, nil
+				rb.settleAt = now + settle_time()
 			end
+
+			if safe and ready then
+				if rb.attackUntil < now + settle_time() then
+					rb.attackUntil = now + settle_time() + attack_time()
+				end
+			elseif not ready then
+				local wait = (shotAt[equipped] or 0) - now
+				if wait > settle_time() then
+					start_hide(now, math.max(wait - settle_time() * 0.5, hide_time()))
+					go_hide(root, now)
+					return
+				end
+			end
+
+			if now >= rb.attackUntil then
+				start_hide(now, hide_time())
+				go_hide(root, now)
+				return
+			end
+		else
+			rb.hiding = false
 		end
 
 		local melee = is_melee(equipped)
@@ -2293,7 +2241,6 @@ do
 		end
 		local eye = Vector3.new(0, crouched and CROUCH_EYE or EYE, 0)
 
-		local speed, velocity, accel = target_motion(target, now)
 		local hitPart = knife and knife_anchor(target) or target.part
 		local aimPoint = hitPart.Position
 		local anchor = target.part.Position
@@ -2325,10 +2272,9 @@ do
 			face_server(solved, aimPoint, now, nil)
 		end
 
-		if phase ~= "attack" then return end
 		if now < rb.knifeHoldUntil then return end
 		if now < rb.settleAt or now < rb.fireAt or not hitPart.Parent then return end
-		if not weapon_ready(equipped, now) then return end
+		if not ready then return end
 		if rb.sinceShot < shoot_frames() then return end
 
 		local origin = solved.Position + eye
@@ -2339,21 +2285,38 @@ do
 			shotAt[equipped] = now + shot_cooldown(equipped)
 			rb.sinceShot = 0
 			rb.fireAt = now + 1 / 120
-			rb.waitSince = nil
+			rb.stallSince = nil
 			if knife then
 				rb.knifeHoldUntil = now + KNIFE_HOLD
+			elseif on("rb_voidspam") then
+				start_hide(now, hide_time())
 			end
 			return
 		end
 
-		if (anchor - origin).Magnitude > GUN_RANGE then return end
-		if (hitPart.Position - origin).Magnitude > GUN_SANITY then return end
-		if not clear(origin, target, aimPoint) then return end
+		local blocked = false
+		if (aimPoint - solved.Position).Magnitude > GUN_RANGE then blocked = true end
+		if not blocked and (hitPart.Position - origin).Magnitude > GUN_SANITY then blocked = true end
+		if not blocked and not clear(origin, target, aimPoint) then blocked = true end
+
+		if blocked then
+			if rb.stallSince == nil then rb.stallSince = now end
+			if now - rb.stallSince > STALL_DROP then
+				rb.locked = nil
+				rb.stallSince = nil
+				rb.pose, rb.poseFor = nil, nil
+			end
+			return
+		end
 
 		fire_gun(equipped, aim, hitPart)
 		shotAt[equipped] = now + shot_cooldown(equipped)
 		rb.sinceShot = 0
 		rb.fireAt = now + 1 / 120
-		rb.waitSince = nil
+		rb.stallSince = nil
+
+		if on("rb_voidspam") and shot_cooldown(equipped) > attack_time() then
+			start_hide(now, hide_time())
+		end
 	end)
 end
