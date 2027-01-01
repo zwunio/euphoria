@@ -108,7 +108,8 @@ add_slider(EvasionSection, "Void Depth", "rb_voiddepth", 50000, 1000, 100000, " 
 add_slider(EvasionSection, "Void Spread", "rb_voidspread", 25000, 0, 50000, " st")
 add_toggle(EvasionSection, "Retaliate", "rb_retaliate", false)
 add_toggle(EvasionSection, "Baiting", "rb_bait", false)
-add_slider(EvasionSection, "Resurface Stability", "rb_stability", 150, 0, 500, "ms")
+add_toggle(EvasionSection, "Predict Resurface", "rb_predict", false)
+add_float(EvasionSection, "Resurface Stability", "rb_stability", 0.15, 0, 0.5, "s")
 
 paired(FireSection, "Reduce Recoil", "Recoil Reduction", "md_recoil", 75, 0, 100, "%")
 add_toggle(FireSection, "No Spread", "md_nospread", false)
@@ -942,12 +943,13 @@ do
 	local VEL_CAP = 300
 	local ACC_CAP = 1200
 	local IMMUNE_SWITCH = 0.6
-	local RETALIATE_PATIENCE = 2.5
 	local BAIT_SCAN = 2
 	local BAIT_INSET = 1
 	local BAIT_HOP = 0.01
 	local THREAT_DISTANCE = 5
 	local VOID_HOP = 0.03
+	local VOID_DETECT = 8000
+	local PREDICT_CAP = 2.0
 
 	local OFFSETS = {
 		Vector3.new(0, 3, 0),
@@ -976,6 +978,7 @@ do
 	local shotAt = setmetatable({}, { __mode = "k" })
 	local motion = setmetatable({}, { __mode = "k" })
 	local enemyState = setmetatable({}, { __mode = "k" })
+	local surfaceState = setmetatable({}, { __mode = "k" })
 	local baitParts = {}
 
 	local rb = {
@@ -992,10 +995,12 @@ do
 		poseFired = false,
 		physicsAt = 0,
 		shotAt = 0,
+		shotHoldUntil = 0,
 		hiding = false,
 		spamAt = 0,
 		burstAt = nil,
 		burstAmmo = nil,
+		predictHideSince = nil,
 
 		poseMode = nil,
 		poseUntil = 0,
@@ -1008,7 +1013,6 @@ do
 		inMatch = false,
 		locked = nil,
 		immuneSince = nil,
-		waitSince = nil,
 		sinceShot = 0,
 		slot = 1,
 		equipAt = 0,
@@ -1040,7 +1044,7 @@ do
 	}
 
 	local function resurface_stability()
-		return math.clamp(num("rb_stability") / 1000, 0, 0.5)
+		return math.clamp(num("rb_stability"), 0, 0.5)
 	end
 
 	local function shoot_frames()
@@ -1075,18 +1079,17 @@ do
 	end
 
 	local function set_destroy(active)
-		if rb.destroySet == active then return end
-
 		if active then
 			if rb.destroyOrig == nil then
 				rb.destroyOrig = destroy_height()
 			end
-			with_identity(8, function()
-				workspace.FallenPartsDestroyHeight = -math.huge
-			end)
+			if destroy_height() > -1e6 then
+				with_identity(8, function()
+					workspace.FallenPartsDestroyHeight = -math.huge
+				end)
+			end
 			rb.destroyOk = destroy_height() < -1e6
 			rb.destroySet = true
-
 			if not rb.destroyOk and not rb.destroyTold then
 				rb.destroyTold = true
 				pcall(function()
@@ -1094,7 +1097,7 @@ do
 				end)
 			end
 		else
-			if rb.destroyOrig ~= nil then
+			if rb.destroySet and rb.destroyOrig ~= nil then
 				local original = rb.destroyOrig
 				with_identity(8, function()
 					workspace.FallenPartsDestroyHeight = original
@@ -1156,11 +1159,13 @@ do
 		rb.poseFired = false
 		rb.physicsAt = 0
 		rb.shotAt = 0
+		rb.shotHoldUntil = 0
 		rb.hiding = false
 		rb.spamAt = tick()
 		rb.burstAt = nil
 		rb.burstAmmo = nil
 		rb.sinceShot = 0
+		rb.predictHideSince = nil
 	end
 
 	local function rb_reset()
@@ -1174,7 +1179,6 @@ do
 		rb.poseUntil = 0
 		rb.locked = nil
 		rb.immuneSince = nil
-		rb.waitSince = nil
 		rb.voidPose, rb.voidAt = nil, 0
 		rb.healing = false
 		rb.knifeHoldUntil = 0
@@ -1208,10 +1212,13 @@ do
 		local spread = math.max(num("rb_voidspread"), 0)
 		local y = -(depth + (math.random() * 2 - 1) * spread * 0.25)
 
-		if not rb.destroyOk then
-			local limit = destroy_height()
+		local limit = destroy_height()
+		if limit > -1e6 then
+			set_destroy(false)
+			set_destroy(true)
+			limit = destroy_height()
 			if limit > -1e6 then
-				local floorY = limit + 150
+				local floorY = limit + 200
 				if y < floorY then y = floorY end
 			end
 		end
@@ -1401,6 +1408,12 @@ do
 		return math.max(cd, 1 / 60)
 	end
 
+	local function burst_hold(item)
+		if is_melee(item) then return 0 end
+		if shot_cooldown(item) > 0.3 then return 0.18 end
+		return 0.05
+	end
+
 	local function weapon_ready(item, now)
 		return now >= (shotAt[item] or 0)
 	end
@@ -1433,6 +1446,34 @@ do
 		if now < st.equip then return true end
 		if st.drop > 0 and now - st.drop < st.cd then return true end
 		return false
+	end
+
+	local function track_surface(target, now)
+		local st = surfaceState[target.fighter]
+		local inVoid = target.root.Position.Magnitude > VOID_DETECT
+
+		if st == nil then
+			st = { inVoid = inVoid, lastSurface = now, lastVoid = 0, period = 0, samples = 0 }
+			surfaceState[target.fighter] = st
+			return st
+		end
+
+		if inVoid ~= st.inVoid then
+			if inVoid then
+				st.lastVoid = now
+			else
+				if st.lastSurface > 0 and st.samples > 0 then
+					local p = now - st.lastSurface
+					if p > 0.05 and p < 5 then
+						st.period = st.period > 0 and (st.period * 0.6 + p * 0.4) or p
+					end
+				end
+				st.lastSurface = now
+				st.samples += 1
+			end
+			st.inVoid = inVoid
+		end
+		return st
 	end
 
 	local function segment_reloading(item)
@@ -2064,16 +2105,47 @@ do
 		apply_pose(root, hide_pose(now), true)
 	end
 
-	local function spamming(now, item)
+	local function spamming(now, item, forceUp, forceDown)
+		if now < rb.shotHoldUntil then
+			rb.hiding = false
+			return false
+		end
+
 		if not on("rb_voidspam") then
 			rb.hiding = false
 			rb.spamAt = now
+			if forceDown then return true end
 			return false
 		end
 
 		local voidAttack = attack_time()
 		local voidHide = hide_time()
 		local settle = settle_time()
+
+		if forceDown then
+			if not rb.hiding then
+				rb.hiding = true
+				rb.attackPose = nil
+				rb.poseFired = false
+				rb.burstAt = nil
+				rb.burstAmmo = nil
+			end
+			rb.spamAt = now + voidHide
+			return true
+		end
+
+		if forceUp then
+			if rb.hiding then
+				rb.hiding = false
+				rb.attackPose = nil
+				rb.poseFired = false
+				rb.burstAt = nil
+				rb.burstAmmo = nil
+				rb.physicsAt = now + settle
+			end
+			rb.spamAt = now
+			return false
+		end
 
 		local burstDone = false
 		if rb.burstAt and rb.burstAmmo then
@@ -2140,7 +2212,6 @@ do
 			rb.knifeHoldUntil = 0
 			rb.locked = nil
 			rb.immuneSince = nil
-			rb.waitSince = nil
 			rb.pose, rb.poseFor, rb.poseMode = nil, nil, nil
 			rb.poseUntil = 0
 			rb.baitPart, rb.baitPose = nil, nil
@@ -2151,6 +2222,7 @@ do
 			table.clear(shotAt)
 			table.clear(motion)
 			table.clear(enemyState)
+			table.clear(surfaceState)
 		end
 
 		rage_active = true
@@ -2266,20 +2338,6 @@ do
 			return
 		end
 
-		if on("rb_retaliate") and now >= rb.knifeHoldUntil then
-			if not enemy_safe(target.fighter, now) then
-				if rb.waitSince == nil then rb.waitSince = now end
-				if now - rb.waitSince < RETALIATE_PATIENCE then
-					go_hide(root, now)
-					return
-				end
-			else
-				rb.waitSince = nil
-			end
-		else
-			rb.waitSince = nil
-		end
-
 		local melee = is_melee(equipped)
 		local knife = is_knife(equipped)
 		local info = equipped.Info
@@ -2315,9 +2373,28 @@ do
 
 		rb.pose, rb.poseFor = solved, target.fighter
 
+		local st = track_surface(target, now)
+
+		local forceDown = false
+		if on("rb_predict") and st.inVoid and st.samples >= 2 then
+			local nextSurface = st.period > 0 and (st.lastSurface + st.period) or (st.lastVoid + 0.3)
+			if nextSurface - now > settle_time() then
+				if rb.predictHideSince == nil then rb.predictHideSince = now end
+				if now - rb.predictHideSince < PREDICT_CAP then
+					forceDown = true
+				end
+			else
+				rb.predictHideSince = nil
+			end
+		else
+			rb.predictHideSince = nil
+		end
+
+		local forceUp = on("rb_retaliate") and (not st.inVoid) and enemy_safe(target.fighter, now)
+
 		local holding = now < rb.knifeHoldUntil
 
-		if not holding and spamming(now, equipped) then
+		if not holding and spamming(now, equipped, forceUp, forceDown) then
 			go_hide(root, now)
 			return
 		end
@@ -2362,7 +2439,6 @@ do
 			rb.fireAt = now + 1 / 120
 			rb.sinceShot = 0
 			rb.poseFired = true
-			rb.waitSince = nil
 			if rb.burstAt == nil then
 				rb.burstAt = now
 				rb.burstAmmo = ammo_of(equipped)
@@ -2383,7 +2459,7 @@ do
 		rb.fireAt = now + 1 / 120
 		rb.sinceShot = 0
 		rb.poseFired = true
-		rb.waitSince = nil
+		rb.shotHoldUntil = now + burst_hold(equipped)
 		if rb.burstAt == nil then
 			rb.burstAt = now
 			rb.burstAmmo = ammo_of(equipped)
